@@ -1,0 +1,9 @@
+{
+  "name": "img-sculptor-tools",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "dependencies": {
+    "gltf-validator": "^2.0.0-dev.3.10"
+  }
+}

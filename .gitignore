@@ -15,6 +15,7 @@ uploads/
 
 # Node
 node_modules/
+tools/node_modules/
 frontend/dist/
 
 # Env & OS

@@ -83,6 +83,25 @@ def compute_mask_iou(mask_a: np.ndarray, mask_b: np.ndarray) -> float:
     return round(float(inter / union), 4)
 
 
+def compute_face_crop_iou(ref_mask: np.ndarray, pred_mask: np.ndarray) -> float:
+    """Compute IoU specifically on the head/face crop (top 18% of each silhouette bbox)."""
+    def _head_crop(m: np.ndarray) -> np.ndarray:
+        ys, xs = np.where(m)
+        if len(ys) == 0:
+            return np.zeros((64, 64), dtype=bool)
+        y0, y1 = int(ys.min()), int(ys.max())
+        x0, x1 = int(xs.min()), int(xs.max())
+        head_y1 = min(m.shape[0], y0 + max(8, int(round(0.18 * (y1 - y0 + 1)))))
+        cx = (x0 + x1) // 2
+        half_w = max(8, int(round(0.18 * (y1 - y0 + 1))))
+        hx0, hx1 = max(0, cx - half_w), min(m.shape[1], cx + half_w)
+        crop = m[y0:head_y1, hx0:hx1]
+        img = Image.fromarray((crop.astype(np.uint8) * 255)).resize((64, 64), Image.Resampling.NEAREST)
+        return np.asarray(img) > 127
+
+    return compute_mask_iou(_head_crop(ref_mask), _head_crop(pred_mask))
+
+
 def fit_genome_from_multiview(
     genome: AnatomyGenome,
     views: Dict[str, Optional[str | Path]],
@@ -178,6 +197,7 @@ def optimize_genome_to_silhouettes(
     build_skin_fn: Callable[[AnatomyGenome], object],
     render_mask_fn: Callable[[object, float, Tuple[int, int]], np.ndarray],
     max_iters: int = 2,
+    locked_fields: Optional[set[str]] = None,
 ) -> AnatomyGenome:
     """Coordinate-descent silhouette optimizer using front/side/back only (holding out three_quarter)."""
     fit_views = {k: v for k, v in silhouettes.items() if k != "three_quarter"}
@@ -188,6 +208,7 @@ def optimize_genome_to_silhouettes(
     if all(v.mask.mean() > 0.85 or v.mask.mean() < 0.01 for v in fit_views.values()):
         return genome
 
+    locked = locked_fields or set()
     yaws = {"front": 0.0, "side": 90.0, "back": 180.0}
 
     def score(g: AnatomyGenome) -> float:
@@ -214,6 +235,8 @@ def optimize_genome_to_silhouettes(
     for _ in range(max_iters):
         improved = False
         for field, (delta, lo, hi) in steps.items():
+            if field in locked:
+                continue
             cur = getattr(best_g, field)
             for cand_val in (round(max(lo, cur - delta), 3), round(min(hi, cur + delta), 3)):
                 if cand_val == cur:

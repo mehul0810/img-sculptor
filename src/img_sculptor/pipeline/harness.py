@@ -8,7 +8,7 @@ import tracemalloc
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional
 
 import numpy as np
 import trimesh
@@ -81,6 +81,7 @@ def create_asset(
     views: Optional[dict[str, Optional[str | Path]]] = None,
     quality: Optional[QualityProfile] = None,
     genome_overrides: Optional[AnatomyGenome] = None,
+    explicit_overrides: Optional[Dict[str, Any]] = None,
     render_backend: str = "auto",
 ) -> AssetPackageManifest:
     """Execute end-to-end human character generation, rendering, evaluation, and export."""
@@ -97,6 +98,9 @@ def create_asset(
 
     # 1. Parse prompt & fit from multi-view reference silhouettes
     genome = genome_overrides if genome_overrides is not None else parse_prompt_to_genome(prompt)
+    if explicit_overrides:
+        genome = genome.model_copy(update=explicit_overrides)
+
     view_map = dict(views or {})
     if image_path is not None and "front" not in view_map:
         view_map["front"] = image_path
@@ -109,13 +113,17 @@ def create_asset(
         ref_analysis.inferred.update(mv_analysis.inferred)
         ref_analysis.limitations = mv_analysis.limitations
         if genome_overrides is None:
+            locked = set(explicit_overrides.keys()) if explicit_overrides else set()
             genome = optimize_genome_to_silhouettes(
                 genome=genome,
                 silhouettes=ref_silhouettes,
                 build_skin_fn=lambda g: build_skin_and_eyes(compute_landmarks(g), g, radial_segments=20)[0],
                 render_mask_fn=render_silhouette_mask,
                 max_iters=budget.max_refinement_iters,
+                locked_fields=locked,
             )
+    if explicit_overrides:
+        genome = genome.model_copy(update=explicit_overrides)
 
     # 2. Compute anatomical landmarks & rig
     landmarks = compute_landmarks(genome)

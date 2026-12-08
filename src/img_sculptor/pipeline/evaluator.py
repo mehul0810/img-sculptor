@@ -16,7 +16,11 @@ from img_sculptor.core.schemas import (
 )
 from img_sculptor.pipeline.glb_skinner import verify_skinned_glb
 from img_sculptor.pipeline.renderer import render_silhouette_mask
-from img_sculptor.vision.reference_fitter import ViewSilhouette, compute_mask_iou
+from img_sculptor.vision.reference_fitter import (
+    ViewSilhouette,
+    compute_face_crop_iou,
+    compute_mask_iou,
+)
 
 _VIEW_YAW = {
     "front": 0.0,
@@ -137,9 +141,11 @@ def evaluate_asset(
     else:
         failed.append("L2_multiview_renders_present")
 
-    # Reference-driven untextured silhouette IoU evaluation (L3 gate)
+    # Reference-driven untextured silhouette IoU evaluation (full-body & separate face crop)
     silhouette_ious: Dict[str, float] = {}
+    face_ious: Dict[str, float] = {}
     mean_iou = 0.0
+    mean_face_iou = 0.0
     if reference_silhouettes:
         for view_name, ref_sil in reference_silhouettes.items():
             yaw = _VIEW_YAW.get(view_name, 0.0)
@@ -147,7 +153,9 @@ def evaluate_asset(
                 skin_mesh, yaw_deg=yaw, resolution=(ref_sil.mask.shape[1], ref_sil.mask.shape[0])
             )
             silhouette_ious[view_name] = compute_mask_iou(ref_sil.mask, pred_mask)
+            face_ious[view_name] = compute_face_crop_iou(ref_sil.mask, pred_mask)
         mean_iou = round(float(np.mean(list(silhouette_ious.values()))), 4)
+        mean_face_iou = round(float(np.mean(list(face_ious.values()))), 4)
         if mean_iou >= 0.65:
             passed.append("L3_reference_silhouette_match")
         else:
@@ -204,6 +212,8 @@ def evaluate_asset(
             "height_error_pct": round(height_error_pct, 2),
             "silhouette_ious": silhouette_ious,
             "mean_silhouette_iou": mean_iou,
+            "face_ious": face_ious,
+            "mean_face_iou": mean_face_iou,
             "glb_size_bytes": glb_path.stat().st_size if glb_path.exists() else 0,
         },
         defects=defects,

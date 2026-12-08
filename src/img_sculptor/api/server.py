@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import uuid
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 
 from img_sculptor.core.hardware import inspect_hardware
-from img_sculptor.core.schemas import AnatomyGenome, PosePreset, QualityProfile
+from img_sculptor.core.schemas import PosePreset, QualityProfile
 from img_sculptor.pipeline.harness import create_asset
-from img_sculptor.vision.prompt_parser import parse_prompt_to_genome
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
 OUTPUTS_DIR = ROOT_DIR / "outputs"
@@ -73,17 +72,17 @@ async def generate(
     }
     views_clean = {k: v for k, v in views.items() if v is not None}
 
-    genome: AnatomyGenome = parse_prompt_to_genome(prompt)
+    explicit_overrides: Dict[str, Any] = {}
     if height_cm is not None:
-        genome.height_cm = max(120.0, min(220.0, height_cm))
+        explicit_overrides["height_cm"] = max(120.0, min(220.0, height_cm))
     if muscle_mass is not None:
-        genome.muscle_mass = max(0.0, min(1.0, muscle_mass))
+        explicit_overrides["muscle_mass"] = max(0.0, min(1.0, muscle_mass))
     if body_fat is not None:
-        genome.body_fat = max(0.05, min(0.45, body_fat))
+        explicit_overrides["body_fat"] = max(0.05, min(0.45, body_fat))
     if skin_melanin is not None:
-        genome.skin_melanin = max(0.0, min(1.0, skin_melanin))
+        explicit_overrides["skin_melanin"] = max(0.0, min(1.0, skin_melanin))
     if pose is not None:
-        genome.pose = PosePreset(pose)
+        explicit_overrides["pose"] = PosePreset(pose)
 
     manifest = create_asset(
         prompt=prompt,
@@ -91,7 +90,7 @@ async def generate(
         image_path=views_clean.get("front"),
         views=views_clean or None,
         quality=QualityProfile(quality),
-        genome_overrides=genome,
+        explicit_overrides=explicit_overrides or None,
         render_backend=render_backend,
     )
     return {

@@ -6,7 +6,7 @@ import json
 import math
 import struct
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -375,6 +375,16 @@ def attach_skin_and_animation_to_glb(glb_path: Path, rig_data: Dict[str, Any]) -
     }]
     nodes[skin_node_idx]["skin"] = 0
 
+    # Promote skinned mesh nodes to scene root per glTF 2.0 spec (avoids NODE_SKINNED_MESH_NON_ROOT)
+    skinned_indices = [i for i in (skin_node_idx, eyes_node_idx) if i is not None]
+    for n in nodes:
+        if "children" in n:
+            n["children"] = [c for c in n["children"] if c not in skinned_indices]
+    scene_nodes = gltf_json["scenes"][0].setdefault("nodes", [])
+    for si in skinned_indices:
+        if si not in scene_nodes:
+            scene_nodes.append(si)
+
     # 4. Walk + shoulder-bend verification animation clip
     times = np.array([0.0, 0.5, 1.0, 1.5, 2.0], dtype=np.float32)
     t_bv = _append_bin(gltf_json, bin_buf, times.tobytes())
@@ -498,6 +508,29 @@ def evaluate_skinned_deformation(glb_path: Path) -> Dict[str, Any]:
         "mean_vertex_displacement_m": round(mean_disp_m, 4),
         "finite_after_lbs": finite_ok,
     }
+
+
+def validate_glb_with_khronos(glb_path: Path) -> Optional[Dict[str, Any]]:
+    """Run Khronos glTF-Validator via tools/validate_glb.mjs if Node & gltf-validator are installed."""
+    import shutil
+    import subprocess
+
+    root_dir = Path(__file__).resolve().parents[3]
+    script = root_dir / "tools" / "validate_glb.mjs"
+    mod_dir = root_dir / "tools" / "node_modules" / "gltf-validator"
+    node_bin = shutil.which("node")
+    if not (node_bin and script.exists() and mod_dir.exists()):
+        return None
+    try:
+        proc = subprocess.run(
+            [node_bin, str(script), str(glb_path)],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        return json.loads(proc.stdout)
+    except Exception:
+        return None
 
 
 def verify_skinned_glb(glb_path: Path) -> Dict[str, Any]:

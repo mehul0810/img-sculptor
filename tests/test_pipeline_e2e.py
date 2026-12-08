@@ -8,7 +8,7 @@ from img_sculptor.anatomy.proportions import compute_landmarks
 from img_sculptor.anatomy.skin_envelope import build_skin_and_eyes
 from img_sculptor.core.hardware import inspect_hardware
 from img_sculptor.core.schemas import AnatomyGenome, QualificationLevel, QualityProfile
-from img_sculptor.pipeline.glb_skinner import verify_skinned_glb
+from img_sculptor.pipeline.glb_skinner import validate_glb_with_khronos, verify_skinned_glb
 from img_sculptor.pipeline.harness import create_asset, validate_asset
 from img_sculptor.pipeline.renderer import render_silhouette_mask
 
@@ -70,6 +70,14 @@ def test_multiview_silhouette_fitting_lbs_morphs_and_skinned_glb(tmp_path: Path)
     assert "walk_and_shoulder_bend" in skin_info["animation_names"]
     assert skin_info["lbs_deformation_check"]["ok"] is True
     assert skin_info["lbs_deformation_check"]["max_vertex_displacement_m"] > 0.03
+    assert manifest.quality_report.metrics["mean_face_iou"] >= 0.50
+
+    khronos = validate_glb_with_khronos(glb_path)
+    if khronos is not None:
+        assert khronos["valid"] is True
+        assert khronos["numErrors"] == 0
+        warning_codes = [w["code"] for w in khronos["warnings"]]
+        assert "NODE_SKINNED_MESH_NON_ROOT" not in warning_codes
 
     scene = trimesh.load(glb_path, force="scene")
     assert len(scene.geometry) == 4
