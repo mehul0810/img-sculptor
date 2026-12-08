@@ -14,7 +14,7 @@ from img_sculptor.core.schemas import (
     QualificationLevel,
     QualityReport,
 )
-from img_sculptor.pipeline.glb_skinner import verify_skinned_glb
+from img_sculptor.pipeline.glb_skinner import validate_glb_with_khronos, verify_skinned_glb
 from img_sculptor.pipeline.renderer import render_silhouette_mask
 from img_sculptor.vision.reference_fitter import (
     ViewSilhouette,
@@ -41,6 +41,7 @@ def evaluate_asset(
     glb_path: Path,
     reference_silhouettes: Optional[Dict[str, ViewSilhouette]] = None,
     generator_mode: str = "procedural_mannequin_fallback",
+    reference_source: str = "none",
 ) -> QualityReport:
     """Run quantitative quality gates and assign evidence-backed QualificationLevel."""
     passed: List[str] = []
@@ -113,6 +114,8 @@ def evaluate_asset(
     # Genuine glTF 2.0 skinning & animation clip verification
     glb_valid = glb_path.exists() and glb_path.stat().st_size > 1024
     skin_info = verify_skinned_glb(glb_path) if glb_valid else {}
+    khronos_res = validate_glb_with_khronos(glb_path) if glb_valid else None
+    khronos_ok = (khronos_res is None) or (khronos_res.get("valid", False) and khronos_res.get("numErrors", 1) == 0)
     skinned_ok = (
         skin_info.get("skin_count", 0) >= 1
         and skin_info.get("joint_count", 0) >= 16
@@ -121,6 +124,7 @@ def evaluate_asset(
         and skin_info.get("morph_target_count", 0) >= 4
         and skin_info.get("animation_count", 0) >= 1
         and skin_info.get("lbs_deformation_check", {}).get("ok", False)
+        and khronos_ok
     )
     has_uv = hasattr(skin_mesh.visual, "uv") and skin_mesh.visual.uv is not None and len(skin_mesh.visual.uv) == skin_verts
     if has_uv and glb_valid and skinned_ok:
@@ -167,13 +171,24 @@ def evaluate_asset(
                 message=f"Mean untextured silhouette IoU {mean_iou:.3f} is below 0.65 threshold.",
                 suggested_fix="Refine proportions/silhouette fitting against reference views.",
             ))
+        if mean_face_iou >= 0.50:
+            passed.append("L3_face_silhouette_match")
+        else:
+            failed.append("L3_face_silhouette_match")
+            defects.append(DefectItem(
+                code="LOW_FACE_SILHOUETTE_IOU",
+                severity="warning",
+                region="face_fidelity",
+                message=f"Mean face-crop IoU {mean_face_iou:.3f} is below 0.50 threshold.",
+                suggested_fix="Refine cranial/facial proportions against reference views.",
+            ))
     else:
         failed.append("L3_reference_silhouette_match")
         defects.append(DefectItem(
             code="NO_REFERENCE_SILHOUETTE_EVIDENCE",
             severity="info",
             region="reference_fidelity",
-            message="No reference silhouettes provided; procedural mannequin fallback capped at L2.",
+            message="No reference silhouettes provided; mannequin fallback capped at L2.",
             suggested_fix="Provide front/side/back (+ held-out 3/4) reference views for L3 evaluation.",
         ))
 
@@ -195,6 +210,7 @@ def evaluate_asset(
         failed_gates=failed,
         metrics={
             "generator_mode": generator_mode,
+            "reference_source": reference_source,
             "skin_vertices": skin_verts,
             "skin_faces": skin_faces,
             "skin_watertight": skin_watertight,
@@ -207,6 +223,9 @@ def evaluate_asset(
             "glb_morph_targets": skin_info.get("morph_target_count", 0),
             "glb_animations": skin_info.get("animation_names", []),
             "glb_lbs_deformation": skin_info.get("lbs_deformation_check", {}),
+            "khronos_gltf_valid": khronos_res.get("valid") if khronos_res else None,
+            "khronos_gltf_errors": khronos_res.get("numErrors") if khronos_res else None,
+            "khronos_gltf_warnings": khronos_res.get("numWarnings") if khronos_res else None,
             "measured_height_m": round(measured_height_m, 4),
             "target_height_m": round(target_height_m, 4),
             "height_error_pct": round(height_error_pct, 2),

@@ -132,6 +132,62 @@ def _point_to_segment_dist2(pts: np.ndarray, a: np.ndarray, b: np.ndarray) -> np
     return np.sum(d * d, axis=1)
 
 
+def _compute_vertex_tangents(
+    verts: np.ndarray,
+    normals: np.ndarray,
+    uvs: np.ndarray,
+    indices: np.ndarray,
+) -> np.ndarray:
+    """Compute MikkTSpace-style per-vertex VEC4 tangents [tx, ty, tz, w] for glTF 2.0."""
+    tan1 = np.zeros_like(verts, dtype=np.float32)
+    tan2 = np.zeros_like(verts, dtype=np.float32)
+
+    tris = indices.reshape(-1, 3)
+    v0 = verts[tris[:, 0]]
+    v1 = verts[tris[:, 1]]
+    v2 = verts[tris[:, 2]]
+    uv0 = uvs[tris[:, 0]]
+    uv1 = uvs[tris[:, 1]]
+    uv2 = uvs[tris[:, 2]]
+
+    e1 = v1 - v0
+    e2 = v2 - v0
+    du1 = uv1[:, 0] - uv0[:, 0]
+    dv1 = uv1[:, 1] - uv0[:, 1]
+    du2 = uv2[:, 0] - uv0[:, 0]
+    dv2 = uv2[:, 1] - uv0[:, 1]
+
+    denom = du1 * dv2 - du2 * dv1
+    safe = np.abs(denom) > 1e-8
+    inv_d = np.where(safe, 1.0 / np.where(safe, denom, 1.0), 0.0)
+
+    sdir = (e1 * dv2[:, None] - e2 * dv1[:, None]) * inv_d[:, None]
+    tdir = (e2 * du1[:, None] - e1 * du2[:, None]) * inv_d[:, None]
+
+    np.add.at(tan1, tris[:, 0], sdir)
+    np.add.at(tan1, tris[:, 1], sdir)
+    np.add.at(tan1, tris[:, 2], sdir)
+    np.add.at(tan2, tris[:, 0], tdir)
+    np.add.at(tan2, tris[:, 1], tdir)
+    np.add.at(tan2, tris[:, 2], tdir)
+
+    # Gram-Schmidt orthogonalize against vertex normal
+    n = normals
+    dot_nt = np.sum(n * tan1, axis=1, keepdims=True)
+    t_ortho = tan1 - n * dot_nt
+    t_len = np.linalg.norm(t_ortho, axis=1, keepdims=True)
+
+    # Fallback tangent where UV derivative is degenerate
+    fallback = np.cross(n, np.array([[0.0, 1.0, 0.0]], dtype=np.float32))
+    fb_len = np.linalg.norm(fallback, axis=1, keepdims=True)
+    fallback2 = np.cross(n, np.array([[1.0, 0.0, 0.0]], dtype=np.float32))
+    fb_unit = np.where(fb_len > 1e-5, fallback / np.maximum(fb_len, 1e-6), fallback2 / np.maximum(np.linalg.norm(fallback2, axis=1, keepdims=True), 1e-6))
+
+    t_unit = np.where(t_len > 1e-6, t_ortho / np.maximum(t_len, 1e-6), fb_unit)
+    handedness = np.where(np.sum(np.cross(n, t_unit) * tan2, axis=1, keepdims=True) < 0.0, -1.0, 1.0).astype(np.float32)
+    return np.concatenate([t_unit.astype(np.float32), handedness], axis=1)
+
+
 def _compute_segment_skin_weights(
     vertices: np.ndarray,
     bones: List[Dict[str, Any]],
@@ -324,6 +380,22 @@ def attach_skin_and_animation_to_glb(glb_path: Path, rig_data: Dict[str, Any]) -
         prim["attributes"]["JOINTS_0"] = j_acc
         prim["attributes"]["WEIGHTS_0"] = w_acc
 
+        # Explicit TANGENT (VEC4) when NORMAL, TEXCOORD_0, and indices exist (eliminates generated-tangent warnings)
+        if "NORMAL" in prim["attributes"] and "TEXCOORD_0" in prim["attributes"] and "indices" in prim and "TANGENT" not in prim["attributes"]:
+            norms = _read_accessor(gltf_json, bin_buf, prim["attributes"]["NORMAL"])
+            uvs = _read_accessor(gltf_json, bin_buf, prim["attributes"]["TEXCOORD_0"])
+            idxs = _read_accessor(gltf_json, bin_buf, prim["indices"])
+            tangents = _compute_vertex_tangents(verts, norms, uvs, idxs)
+            tan_bv = _append_bin(gltf_json, bin_buf, tangents.tobytes(), target=34962)
+            tan_acc = len(gltf_json["accessors"])
+            gltf_json["accessors"].append({
+                "bufferView": tan_bv,
+                "componentType": 5126,
+                "count": len(verts),
+                "type": "VEC4",
+            })
+            prim["attributes"]["TANGENT"] = tan_acc
+
         # FACS morph targets
         deltas = _build_facs_morph_deltas(verts, rig_data)
         targets = []
@@ -452,60 +524,57 @@ def evaluate_skinned_deformation(glb_path: Path) -> Dict[str, Any]:
         for c_idx in n.get("children", []):
             parent_of[c_idx] = p_idx
 
-    # Read animation keyframe rotations at keyframe index 1 (t=0.5s)
+    # Evaluate across both keyframe 1 (t=0.5s) and keyframe 3 (t=1.5s) for full walk + shoulder swing
     anim = animations[0]
-    rot_at_k1: Dict[int, np.ndarray] = {}
-    for ch in anim["channels"]:
-        samp = anim["samplers"][ch["sampler"]]
-        quats = _read_accessor(gltf_json, bin_buf, samp["output"])
-        rot_at_k1[ch["target"]["node"]] = quats[1]
-
-    # Forward kinematics world matrices
-    world_mats: Dict[int, np.ndarray] = {}
-
-    def get_world(n_idx: int) -> np.ndarray:
-        if n_idx in world_mats:
-            return world_mats[n_idx]
-        node = nodes[n_idx]
-        t = np.array(node.get("translation", [0.0, 0.0, 0.0]), dtype=np.float32)
-        q = rot_at_k1.get(n_idx, np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32))
-        local_m = _quat_to_mat4(q, t)
-        if n_idx in parent_of:
-            w_m = get_world(parent_of[n_idx]) @ local_m
-        else:
-            w_m = local_m
-        world_mats[n_idx] = w_m
-        return w_m
-
-    joint_mats = np.array([get_world(jn) @ ibms[i] for i, jn in enumerate(joint_nodes)], dtype=np.float32)
-
-    # Find skin mesh primitive
     skin_node = next(n for n in nodes if n.get("name") == "skin")
     prim = gltf_json["meshes"][skin_node["mesh"]]["primitives"][0]
     verts = _read_accessor(gltf_json, bin_buf, prim["attributes"]["POSITION"])
     j_idx = _read_accessor(gltf_json, bin_buf, prim["attributes"]["JOINTS_0"])
     w_arr = _read_accessor(gltf_json, bin_buf, prim["attributes"]["WEIGHTS_0"])
-
     weight_norm_err = float(np.max(np.abs(np.sum(w_arr, axis=1) - 1.0)))
-
-    # Apply LBS: v' = sum_k w_k * (M_{j_k} @ [v, 1])
     v_hom = np.concatenate([verts, np.ones((len(verts), 1), dtype=np.float32)], axis=1)
-    deformed = np.zeros_like(verts)
-    for k in range(4):
-        mk = joint_mats[j_idx[:, k]]  # (N, 4, 4)
-        transformed = np.einsum("nij,nj->ni", mk, v_hom)[:, :3]
-        deformed += w_arr[:, k:k + 1] * transformed
 
-    finite_ok = bool(np.all(np.isfinite(deformed)))
-    disp = np.linalg.norm(deformed - verts, axis=1)
-    max_disp_m = float(np.max(disp))
-    mean_disp_m = float(np.mean(disp))
+    max_disp_overall = 0.0
+    mean_disp_overall = 0.0
+    finite_ok = True
+
+    for kf_idx in (1, 3):
+        rot_at_k: Dict[int, np.ndarray] = {}
+        for ch in anim["channels"]:
+            samp = anim["samplers"][ch["sampler"]]
+            quats = _read_accessor(gltf_json, bin_buf, samp["output"])
+            rot_at_k[ch["target"]["node"]] = quats[kf_idx]
+
+        world_mats: Dict[int, np.ndarray] = {}
+
+        def get_world(n_idx: int) -> np.ndarray:
+            if n_idx in world_mats:
+                return world_mats[n_idx]
+            node = nodes[n_idx]
+            t = np.array(node.get("translation", [0.0, 0.0, 0.0]), dtype=np.float32)
+            q = rot_at_k.get(n_idx, np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32))
+            local_m = _quat_to_mat4(q, t)
+            w_m = get_world(parent_of[n_idx]) @ local_m if n_idx in parent_of else local_m
+            world_mats[n_idx] = w_m
+            return w_m
+
+        joint_mats = np.array([get_world(jn) @ ibms[i] for i, jn in enumerate(joint_nodes)], dtype=np.float32)
+        deformed = np.zeros_like(verts)
+        for k in range(4):
+            mk = joint_mats[j_idx[:, k]]
+            transformed = np.einsum("nij,nj->ni", mk, v_hom)[:, :3]
+            deformed += w_arr[:, k:k + 1] * transformed
+
+        finite_ok = finite_ok and bool(np.all(np.isfinite(deformed)))
+        disp = np.linalg.norm(deformed - verts, axis=1)
+        max_disp_overall = max(max_disp_overall, float(np.max(disp)))
+        mean_disp_overall = max(mean_disp_overall, float(np.mean(disp)))
 
     return {
-        "ok": finite_ok and weight_norm_err < 1e-3 and max_disp_m > 0.03,
+        "ok": finite_ok and weight_norm_err < 1e-3 and max_disp_overall > 0.03,
         "weight_norm_max_error": round(weight_norm_err, 6),
-        "max_vertex_displacement_m": round(max_disp_m, 4),
-        "mean_vertex_displacement_m": round(mean_disp_m, 4),
+        "max_vertex_displacement_m": round(max_disp_overall, 4),
+        "mean_vertex_displacement_m": round(mean_disp_overall, 4),
         "finite_after_lbs": finite_ok,
     }
 

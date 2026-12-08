@@ -44,7 +44,7 @@ def export_asset_package(
     scene.add_geometry(skeleton_mesh, node_name="skeleton", geom_name="skeleton")
 
     glb_path = output_dir / "model.glb"
-    glb_bytes = scene.export(file_type="glb")
+    glb_bytes = scene.export(file_type="glb", include_normals=True)
     glb_path.write_bytes(glb_bytes)
     attach_skin_and_animation_to_glb(glb_path, rig_data)
 

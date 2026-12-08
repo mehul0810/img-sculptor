@@ -2,6 +2,15 @@
   "version": "0.1.0",
   "providers": [
     {
+      "id": "reference_driven_clothed_human",
+      "kind": "3d-generation",
+      "license": "MIT",
+      "commercial_use": true,
+      "local_only": true,
+      "default": true,
+      "description": "Rights-cleared clothed-human 3D contour fitter with garment zones, skinning, FACS morphs, and 4-view synthetic reference generator."
+    },
+    {
       "id": "procedural-mannequin-fallback",
       "kind": "3d-generation-fallback",
       "license": "MIT",

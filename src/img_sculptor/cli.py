@@ -51,6 +51,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Preview renderer backend (auto/software/blender; works without Blender)",
     )
     p_create.add_argument(
+        "--mode",
+        choices=["auto", "clothed", "mannequin"],
+        default="auto",
+        help="Generator backend (auto/clothed=reference-driven clothed human; mannequin=explicit fallback)",
+    )
+    p_create.add_argument(
         "--quality",
         choices=[q.value for q in QualityProfile],
         default=None,
@@ -108,6 +114,7 @@ def main(argv: list[str] | None = None) -> int:
             views=views or None,
             quality=q,
             render_backend=args.render_backend,
+            mode=args.mode,
         )
         if args.json:
             print(manifest.model_dump_json(indent=2))

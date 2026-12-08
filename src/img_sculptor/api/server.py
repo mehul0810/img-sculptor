@@ -49,6 +49,7 @@ async def generate(
     prompt: str = Form("Fictional clothed survivor, 176cm, hazel eyes"),
     quality: str = Form("high"),
     render_backend: str = Form("auto"),
+    mode: str = Form("auto"),
     height_cm: Optional[float] = Form(None),
     muscle_mass: Optional[float] = Form(None),
     body_fat: Optional[float] = Form(None),
@@ -92,6 +93,7 @@ async def generate(
         quality=QualityProfile(quality),
         explicit_overrides=explicit_overrides or None,
         render_backend=render_backend,
+        mode=mode,
     )
     return {
         "job_id": job_id,

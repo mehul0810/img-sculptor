@@ -13,6 +13,12 @@ from typing import Any, Dict, Optional
 import numpy as np
 import trimesh
 
+from img_sculptor.anatomy.clothed_fitter import (
+    build_clothed_human_mesh,
+    fit_mesh_to_multiview_silhouettes,
+    generate_clothed_textures,
+    parse_clothing_spec,
+)
 from img_sculptor.anatomy.materials import (
     _skin_base_rgb,
     create_eye_material,
@@ -44,6 +50,7 @@ from img_sculptor.vision.reference_fitter import (
     fit_genome_from_multiview,
     optimize_genome_to_silhouettes,
 )
+from img_sculptor.vision.reference_generator import generate_multiview_references
 
 
 def _apply_materials(
@@ -53,8 +60,9 @@ def _apply_materials(
     skeleton_mesh: trimesh.Trimesh,
     genome: AnatomyGenome,
     tex_size: int,
+    textures_override=None,
 ):
-    textures = generate_skin_textures(genome, size=tex_size)
+    textures = textures_override if textures_override is not None else generate_skin_textures(genome, size=tex_size)
     skin_mat = create_skin_material(genome, textures)
     eye_mat = create_eye_material(genome)
     skel_mat = create_skeleton_material()
@@ -62,7 +70,6 @@ def _apply_materials(
 
     uv = skin_mesh.visual.uv if hasattr(skin_mesh.visual, "uv") else None
     skin_mesh.visual = trimesh.visual.TextureVisuals(uv=uv, material=skin_mat)
-    # Simple planar UV for eyes facing +Z
     eye_v = eyes_mesh.vertices
     eye_uv = np.column_stack([
         (eye_v[:, 0] - eye_v[:, 0].min()) / max(1e-5, float(np.ptp(eye_v[:, 0]))),
@@ -83,8 +90,14 @@ def create_asset(
     genome_overrides: Optional[AnatomyGenome] = None,
     explicit_overrides: Optional[Dict[str, Any]] = None,
     render_backend: str = "auto",
+    mode: str = "auto",
 ) -> AssetPackageManifest:
-    """Execute end-to-end human character generation, rendering, evaluation, and export."""
+    """Execute end-to-end human character generation, rendering, evaluation, and export.
+
+    mode:
+      - "clothed" or "auto": Reference-driven clothed-human fitter (synthesizes 4-view references if none supplied).
+      - "mannequin": Explicitly runs procedural_mannequin_fallback (capped at L2).
+    """
     t0 = time.perf_counter()
     tracemalloc.start()
 
@@ -94,16 +107,25 @@ def create_asset(
     hw = inspect_hardware()
     profile = quality or hw.recommended_profile
     budget = get_budget(profile)
-    generator_mode = "procedural_mannequin_fallback"
+    use_clothed_fitter = mode in ("auto", "clothed")
+    generator_mode = "reference_driven_clothed_human" if use_clothed_fitter else "procedural_mannequin_fallback"
 
-    # 1. Parse prompt & fit from multi-view reference silhouettes
+    # 1. Parse prompt & apply initial explicit overrides
     genome = genome_overrides if genome_overrides is not None else parse_prompt_to_genome(prompt)
     if explicit_overrides:
         genome = genome.model_copy(update=explicit_overrides)
 
-    view_map = dict(views or {})
+    view_map: Dict[str, Optional[str | Path]] = dict(views or {})
     if image_path is not None and "front" not in view_map:
         view_map["front"] = image_path
+
+    # No-image path in clothed/auto mode: generate consistent 4-view references first
+    reference_source = "user_supplied" if view_map else "none"
+    generated_refs = None
+    if not view_map and use_clothed_fitter:
+        generated_refs = generate_multiview_references(prompt, genome, out_path)
+        view_map = dict(generated_refs.views)
+        reference_source = "prompt_generated_synthetic"
 
     front_img = view_map.get("front")
     ref_analysis, genome = analyze_reference_image(front_img, genome)
@@ -112,6 +134,9 @@ def create_asset(
         ref_analysis.observed.update(mv_analysis.observed)
         ref_analysis.inferred.update(mv_analysis.inferred)
         ref_analysis.limitations = mv_analysis.limitations
+        if generated_refs is not None:
+            ref_analysis.inferred["generated_reference_backend"] = generated_refs.generator_backend
+            ref_analysis.inferred["generated_reference_views"] = {k: str(v) for k, v in generated_refs.views.items()}
         if genome_overrides is None:
             locked = set(explicit_overrides.keys()) if explicit_overrides else set()
             genome = optimize_genome_to_silhouettes(
@@ -129,22 +154,35 @@ def create_asset(
     landmarks = compute_landmarks(genome)
     rig_data = build_rig_metadata(landmarks)
 
-    # 3. Build multi-layer 3D anatomy
+    # 3. Build 3D anatomy + garment/reference-fitted geometry
     skeleton_mesh = build_skeleton_mesh(landmarks)
     muscles_mesh = build_musculature_mesh(landmarks, genome)
-    skin_mesh, eyes_mesh = build_skin_and_eyes(
-        landmarks, genome, radial_segments=budget.radial_segments
-    )
+    clothing = parse_clothing_spec(prompt)
+
+    if use_clothed_fitter:
+        skin_mesh, eyes_mesh = build_clothed_human_mesh(
+            landmarks, genome, clothing, radial_segments=budget.radial_segments
+        )
+        skin_mesh = fit_mesh_to_multiview_silhouettes(skin_mesh, ref_silhouettes)
+        textures_override = generate_clothed_textures(genome, clothing, size=budget.texture_size)
+    else:
+        skin_mesh, eyes_mesh = build_skin_and_eyes(
+            landmarks, genome, radial_segments=budget.radial_segments
+        )
+        textures_override = None
 
     # 4. Synthesize procedural PBR materials
     textures = _apply_materials(
-        skin_mesh, eyes_mesh, muscles_mesh, skeleton_mesh, genome, budget.texture_size
+        skin_mesh, eyes_mesh, muscles_mesh, skeleton_mesh, genome, budget.texture_size, textures_override=textures_override
     )
 
-    # 5. Export package
+    # 5. Export package (with genuine skinning, TANGENT VEC4, FACS morphs, and animation)
     artifacts = export_asset_package(
         out_path, skin_mesh, eyes_mesh, muscles_mesh, skeleton_mesh, textures, rig_data
     )
+    if generated_refs is not None:
+        for rk, rv in generated_refs.views.items():
+            artifacts[f"generated_ref_{rk}"] = str(rv)
 
     # 6. Multi-angle renders (Blender-optional, texture-sampled perspective fallback + MetalFX)
     base_rgb = tuple(float(c) for c in _skin_base_rgb(genome))
@@ -174,6 +212,7 @@ def create_asset(
         glb_path=Path(artifacts["glb"]),
         reference_silhouettes=ref_silhouettes or None,
         generator_mode=generator_mode,
+        reference_source=reference_source,
     )
 
     _, peak_bytes = tracemalloc.get_traced_memory()
@@ -192,6 +231,8 @@ def create_asset(
         providers.append("apple-metal4-metalfx")
     if view_map:
         providers.append("multiview-silhouette-fitter")
+    if generated_refs is not None:
+        providers.append(generated_refs.generator_backend)
 
     manifest = AssetPackageManifest(
         asset_id=uuid.uuid4().hex[:12],
@@ -256,6 +297,8 @@ def validate_asset(package_dir: str | Path) -> QualityReport:
         rig_data=rig_data,
         render_paths=render_paths,
         glb_path=glb_path,
+        generator_mode=manifest.generator_mode,
+        reference_source=manifest.quality_report.metrics.get("reference_source", "none"),
     )
     (pkg / "quality_report.json").write_text(report.model_dump_json(indent=2), encoding="utf-8")
     return report
@@ -269,11 +312,11 @@ def refine_asset(package_dir: str | Path) -> AssetPackageManifest:
     if not report.defects:
         return manifest
 
-    # Re-generate with same genome & higher quality if defects exist
     return create_asset(
         prompt=manifest.prompt,
         output_dir=pkg,
         image_path=manifest.reference_analysis.image_path,
         quality=manifest.quality_profile,
         genome_overrides=manifest.genome,
+        mode="mannequin" if manifest.generator_mode == "procedural_mannequin_fallback" else "clothed",
     )

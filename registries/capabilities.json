@@ -13,6 +13,10 @@
       "status": "verified",
       "description": "Analyzes local reference images to extract observed skin tone, aspect/proportion cues, and lighting while separating observed vs. inferred traits."
     },
+    "reference_driven_clothed_human": {
+      "status": "verified",
+      "description": "Reference-driven clothed-human mesh & PBR texture generator with row-by-row multi-view silhouette contour fitting, garment zones, and no-image 4-view reference synthesis."
+    },
     "layered_human_anatomy": {
       "status": "verified",
       "kind": "procedural_mannequin_fallback",

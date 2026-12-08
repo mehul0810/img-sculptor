@@ -1,4 +1,4 @@
-"""End-to-end tests: multi-view silhouette fitting, LBS deformation, morphs, and no-Blender fallback."""
+"""End-to-end tests: clothed fitter, no-image 4-view refs, mannequin fallback, Khronos GLB, and no-Blender mode."""
 
 from pathlib import Path
 from PIL import Image
@@ -24,6 +24,7 @@ def test_solid_rectangle_does_not_falsely_pass_reference_gate(tmp_path: Path):
         output_dir=out_dir,
         image_path=ref_img,
         quality=QualityProfile.DRAFT,
+        mode="mannequin",
     )
 
     assert manifest.generator_mode == "procedural_mannequin_fallback"
@@ -32,8 +33,8 @@ def test_solid_rectangle_does_not_falsely_pass_reference_gate(tmp_path: Path):
     assert manifest.quality_report.qualification_level == QualificationLevel.L2_PRODUCTION_PREPARED
 
 
-def test_multiview_silhouette_fitting_lbs_morphs_and_skinned_glb(tmp_path: Path):
-    """Fit from front/side/back silhouettes, evaluate held-out 3/4 view, and verify LBS + FACS morphs."""
+def test_clothed_human_multiview_fitting_and_khronos_zero_warnings(tmp_path: Path):
+    """Clothed human fitter achieves L3 on multi-view silhouettes and passes Khronos glTF-Validator cleanly."""
     target_genome = AnatomyGenome(height_cm=176.0, shoulder_to_hip_ratio=1.34, muscle_mass=0.75, body_fat=0.14)
     lm = compute_landmarks(target_genome)
     skin_ref, _ = build_skin_and_eyes(lm, target_genome, radial_segments=24)
@@ -48,17 +49,20 @@ def test_multiview_silhouette_fitting_lbs_morphs_and_skinned_glb(tmp_path: Path)
 
     out_dir = tmp_path / "survivor_out"
     manifest = create_asset(
-        prompt="Fictional clothed survivor, 176cm",
+        prompt="Fictional clothed survivor, 176cm, olive jacket",
         output_dir=out_dir,
         views=views,
         quality=QualityProfile.DRAFT,
         render_backend="software",
+        mode="clothed",
     )
 
+    assert manifest.generator_mode == "reference_driven_clothed_human"
     assert "L3_reference_silhouette_match" in manifest.quality_report.passed_gates
+    assert "L3_face_silhouette_match" in manifest.quality_report.passed_gates
     assert manifest.quality_report.metrics["silhouette_ious"]["three_quarter"] >= 0.65
-    assert manifest.quality_report.metrics["mean_silhouette_iou"] >= 0.65
-    assert manifest.quality_report.qualification_level == QualificationLevel.L2_PRODUCTION_PREPARED
+    assert manifest.quality_report.metrics["mean_face_iou"] >= 0.50
+    assert manifest.quality_report.qualification_level == QualificationLevel.L3_HIGH_FIDELITY
 
     glb_path = Path(manifest.artifacts["glb"])
     skin_info = verify_skinned_glb(glb_path)
@@ -70,19 +74,33 @@ def test_multiview_silhouette_fitting_lbs_morphs_and_skinned_glb(tmp_path: Path)
     assert "walk_and_shoulder_bend" in skin_info["animation_names"]
     assert skin_info["lbs_deformation_check"]["ok"] is True
     assert skin_info["lbs_deformation_check"]["max_vertex_displacement_m"] > 0.03
-    assert manifest.quality_report.metrics["mean_face_iou"] >= 0.50
 
     khronos = validate_glb_with_khronos(glb_path)
     if khronos is not None:
         assert khronos["valid"] is True
         assert khronos["numErrors"] == 0
-        warning_codes = [w["code"] for w in khronos["warnings"]]
-        assert "NODE_SKINNED_MESH_NON_ROOT" not in warning_codes
+        assert khronos["numWarnings"] == 0
 
     scene = trimesh.load(glb_path, force="scene")
     assert len(scene.geometry) == 4
     report = validate_asset(out_dir)
     assert "L2_skinned_glb_and_animation" in report.passed_gates
+
+
+def test_no_image_path_generates_consistent_multiview_references(tmp_path: Path):
+    """When no reference images are provided in auto mode, 4 consistent views are synthesized first."""
+    out_dir = tmp_path / "no_img_auto"
+    manifest = create_asset(
+        prompt="Fictional clothed survivor, 175cm, brown jacket, hazel eyes",
+        output_dir=out_dir,
+        quality=QualityProfile.DRAFT,
+        render_backend="software",
+        mode="auto",
+    )
+    assert manifest.quality_report.metrics["reference_source"] == "prompt_generated_synthetic"
+    for k in ("front", "side", "back", "three_quarter"):
+        assert Path(manifest.artifacts[f"generated_ref_{k}"]).exists()
+    assert manifest.quality_report.metrics["mean_silhouette_iou"] >= 0.65
 
 
 def test_works_without_blender_installed(tmp_path: Path, monkeypatch):
@@ -95,7 +113,7 @@ def test_works_without_blender_installed(tmp_path: Path, monkeypatch):
         prompt="Fictional survivor, 174cm",
         output_dir=out_dir,
         quality=QualityProfile.DRAFT,
-        render_backend="blender",  # Even if caller asks for blender, falls back cleanly
+        render_backend="blender",
     )
     assert manifest.hardware.blender_path is None
     assert "software_pbr" in manifest.quality_report.metrics["render_backend_used"]
