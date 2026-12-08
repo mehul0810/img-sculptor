@@ -1,0 +1,28 @@
+{
+  "version": "0.1.0",
+  "workflows": {
+    "human_create": {
+      "description": "End-to-end human character generation from prompt and/or reference image.",
+      "stages": [
+        "hardware_inspect",
+        "reference_analyze",
+        "anatomy_build",
+        "material_synthesize",
+        "rig_assemble",
+        "asset_export",
+        "multi_angle_render",
+        "quality_evaluate"
+      ]
+    },
+    "human_refine": {
+      "description": "Targeted defect-driven refinement of an existing asset package.",
+      "stages": [
+        "quality_evaluate",
+        "targeted_repair",
+        "asset_export",
+        "multi_angle_render",
+        "quality_evaluate"
+      ]
+    }
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "version": "0.1.0",
+  "providers": [
+    {
+      "id": "native-anatomy-engine",
+      "kind": "3d-generation",
+      "license": "MIT",
+      "commercial_use": true,
+      "local_only": true,
+      "default": true,
+      "description": "Deterministic + parametric layered human anatomy engine (skeleton, muscles, skin, eyes, rig, PBR textures)."
+    },
+    {
+      "id": "native-cv-analyzer",
+      "kind": "reference-analysis",
+      "license": "MIT",
+      "commercial_use": true,
+      "local_only": true,
+      "default": true,
+      "description": "Local Pillow/NumPy/SciPy reference image analyzer extracting observed skin tone, silhouette, and proportions."
+    },
+    {
+      "id": "blender-cycles-renderer",
+      "kind": "rendering-and-export",
+      "license": "GPL-3.0-or-later (output assets unrestricted)",
+      "commercial_use": true,
+      "local_only": true,
+      "default": false,
+      "description": "Optional headless Blender 5.x renderer for Cycles Metal photorealistic previews and .blend export."
+    },
+    {
+      "id": "apple-metal4-metalfx",
+      "kind": "gpu-acceleration",
+      "license": "MIT (uses Apple macOS Metal 4 & MetalFX frameworks)",
+      "commercial_use": true,
+      "local_only": true,
+      "default": true,
+      "description": "Native Apple Silicon Metal 4 device capability probe and MTLFXSpatialScaler GPU upscaler."
+    },
+    {
+      "id": "software-pbr-renderer",
+      "kind": "rendering",
+      "license": "MIT",
+      "commercial_use": true,
+      "local_only": true,
+      "default": true,
+      "description": "Zero-dependency headless multi-angle software shader renderer for autonomous visual verification."
+    }
+  ]
+}

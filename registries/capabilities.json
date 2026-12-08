@@ -1,0 +1,49 @@
+{
+  "version": "0.1.0",
+  "capabilities": {
+    "hardware_inspection": {
+      "status": "verified",
+      "description": "Detects OS, CPU architecture, unified/system memory, Python runtime, Apple Metal/MPS, CUDA, and Blender binary."
+    },
+    "prompt_to_anatomy": {
+      "status": "verified",
+      "description": "Parses natural-language human descriptions into a typed AnatomyGenome (proportions, musculature, facial landmarks, dermal pigmentation)."
+    },
+    "image_to_anatomy": {
+      "status": "verified",
+      "description": "Analyzes local reference images to extract observed skin tone, aspect/proportion cues, and lighting while separating observed vs. inferred traits."
+    },
+    "layered_human_anatomy": {
+      "status": "verified",
+      "description": "Generates multi-layer 3D human anatomy: skeletal structure, superficial musculature, continuous dermal skin envelope with facial landmarks, and multi-part eyes."
+    },
+    "pbr_skin_materials": {
+      "status": "verified",
+      "description": "Synthesizes procedural PBR skin maps (albedo with melanin/hemoglobin/pores, micro-normal, roughness, subsurface thickness) and eye iris/sclera textures."
+    },
+    "rig_and_pose": {
+      "status": "verified",
+      "description": "Generates anatomical joint hierarchy with movement limits and pose presets (a_pose, t_pose, contrapposto, athletic)."
+    },
+    "multi_angle_render": {
+      "status": "verified",
+      "description": "Renders multi-angle preview images with Apple Silicon MetalFX (MTLFXSpatialScaler) GPU upscaling when available and deterministic software PBR fallback."
+    },
+    "metal4_metalfx_acceleration": {
+      "status": "verified",
+      "description": "Native Swift/Metal bridge querying Metal 4 GPU family, unified memory, and executing MetalFX spatial upscaling on Apple Silicon."
+    },
+    "closed_loop_evaluation": {
+      "status": "verified",
+      "description": "Evaluates watertightness, normal consistency, anatomical proportions, UV/material presence, and assigns evidence-backed qualification level (L0-L5)."
+    },
+    "glb_obj_export": {
+      "status": "verified",
+      "description": "Exports self-contained asset packages with GLB (glTF 2.0), OBJ, metadata, provenance, and evaluation reports."
+    },
+    "neural_3d_reconstruction": {
+      "status": "pluggable",
+      "description": "Optional adapter slot for external neural reconstruction models (e.g. SMPL-X, FLAME, Hunyuan3D) when weights are installed locally."
+    }
+  }
+}

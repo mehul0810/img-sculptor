@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# Generated models & uploads
+outputs/
+uploads/
+*.glb
+*.obj
+
+# Node
+node_modules/
+frontend/dist/
+
+# Env & OS
+.env
+.DS_Store
+
+# Compiled native binaries
+native/bin/
