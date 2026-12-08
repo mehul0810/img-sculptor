@@ -45,6 +45,12 @@ def main(argv: list[str] | None = None) -> int:
     p_create.add_argument("--back", default=None, help="Optional back reference image path")
     p_create.add_argument("--held-out", default=None, help="Optional held-out three-quarter reference image for IoU")
     p_create.add_argument(
+        "--render-backend",
+        choices=["auto", "software", "blender"],
+        default="auto",
+        help="Preview renderer backend (auto/software/blender; works without Blender)",
+    )
+    p_create.add_argument(
         "--quality",
         choices=[q.value for q in QualityProfile],
         default=None,
@@ -101,6 +107,7 @@ def main(argv: list[str] | None = None) -> int:
             image_path=args.front or args.image,
             views=views or None,
             quality=q,
+            render_backend=args.render_backend,
         )
         if args.json:
             print(manifest.model_dump_json(indent=2))

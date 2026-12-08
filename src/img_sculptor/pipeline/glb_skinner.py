@@ -1,4 +1,4 @@
-"""Genuine glTF 2.0 skinning (JOINTS_0, WEIGHTS_0, skins, inverseBindMatrices, animations)."""
+"""Genuine glTF 2.0 bone-segment skinning, FACS morph targets, animation, and LBS verification."""
 
 from __future__ import annotations
 
@@ -14,6 +14,12 @@ GLB_MAGIC = 0x46546C67
 CHUNK_JSON = 0x4E4F534A
 CHUNK_BIN = 0x004E4942
 
+_TORSO_HEAD_BONES = {"root", "pelvis", "spine_lumbar", "spine_thoracic", "neck", "head", "clavicle_L", "clavicle_R"}
+_ARM_L_BONES = {"clavicle_L", "shoulder_L", "elbow_L", "wrist_L"}
+_ARM_R_BONES = {"clavicle_R", "shoulder_R", "elbow_R", "wrist_R"}
+_LEG_L_BONES = {"pelvis", "hip_L", "knee_L", "ankle_L"}
+_LEG_R_BONES = {"pelvis", "hip_R", "knee_R", "ankle_R"}
+
 
 def _pad4(data: bytes, pad_byte: bytes = b"\x00") -> bytes:
     rem = len(data) % 4
@@ -21,7 +27,6 @@ def _pad4(data: bytes, pad_byte: bytes = b"\x00") -> bytes:
 
 
 def _quat_from_euler_xyz(rx: float, ry: float, rz: float) -> List[float]:
-    """Convert Euler angles (radians) to glTF quaternion [x, y, z, w]."""
     cx, sx = math.cos(rx * 0.5), math.sin(rx * 0.5)
     cy, sy = math.cos(ry * 0.5), math.sin(ry * 0.5)
     cz, sz = math.cos(rz * 0.5), math.sin(rz * 0.5)
@@ -31,6 +36,27 @@ def _quat_from_euler_xyz(rx: float, ry: float, rz: float) -> List[float]:
         round(cx * cy * sz - sx * sy * cz, 6),
         round(cx * cy * cz + sx * sy * sz, 6),
     ]
+
+
+def _quat_to_mat4(q: np.ndarray, t: np.ndarray) -> np.ndarray:
+    x, y, z, w = float(q[0]), float(q[1]), float(q[2]), float(q[3])
+    xx, yy, zz = x * x, y * y, z * z
+    xy, xz, yz = x * y, x * z, y * z
+    wx, wy, wz = w * x, w * y, w * z
+    m = np.eye(4, dtype=np.float32)
+    m[0, 0] = 1.0 - 2.0 * (yy + zz)
+    m[0, 1] = 2.0 * (xy - wz)
+    m[0, 2] = 2.0 * (xz + wy)
+    m[1, 0] = 2.0 * (xy + wz)
+    m[1, 1] = 1.0 - 2.0 * (xx + zz)
+    m[1, 2] = 2.0 * (yz - wx)
+    m[2, 0] = 2.0 * (xz - wy)
+    m[2, 1] = 2.0 * (yz + wx)
+    m[2, 2] = 1.0 - 2.0 * (xx + yy)
+    m[0, 3] = float(t[0])
+    m[1, 3] = float(t[1])
+    m[2, 3] = float(t[2])
+    return m
 
 
 def _read_glb(glb_path: Path) -> Tuple[Dict[str, Any], bytearray]:
@@ -70,7 +96,6 @@ def _append_bin(
     payload: bytes,
     target: int | None = None,
 ) -> int:
-    """Append payload to BIN buffer (4-byte aligned) and return new bufferView index."""
     while len(bin_buf) % 4 != 0:
         bin_buf.append(0)
     byte_offset = len(bin_buf)
@@ -82,43 +107,142 @@ def _append_bin(
     return len(gltf_json["bufferViews"]) - 1
 
 
-def _read_accessor_vec3(gltf_json: Dict[str, Any], bin_buf: bytearray, acc_idx: int) -> np.ndarray:
+def _read_accessor(gltf_json: Dict[str, Any], bin_buf: bytearray, acc_idx: int) -> np.ndarray:
     acc = gltf_json["accessors"][acc_idx]
     bv = gltf_json["bufferViews"][acc["bufferView"]]
     offset = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
     count = acc["count"]
-    return np.frombuffer(bin_buf, dtype=np.float32, count=count * 3, offset=offset).reshape(count, 3).copy()
+    ctype = acc["componentType"]
+    dtype = {5126: np.float32, 5123: np.uint16, 5125: np.uint32, 5121: np.uint8}[ctype]
+    comps = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}[acc["type"]]
+    arr = np.frombuffer(bin_buf, dtype=dtype, count=count * comps, offset=offset).copy()
+    return arr if comps == 1 else arr.reshape(count, comps)
 
 
-def _compute_skin_weights(vertices: np.ndarray, bones: List[Dict[str, Any]]) -> Tuple[np.ndarray, np.ndarray]:
-    """Compute smooth 4-bone linear blend skinning JOINTS_0 (uint16) and WEIGHTS_0 (float32)."""
-    bone_pos = np.array([b["position"] for b in bones], dtype=np.float32)  # (J, 3)
-    # Pairwise distance (N, J)
-    diff = vertices[:, None, :] - bone_pos[None, :, :]
-    dist2 = np.sum(diff * diff, axis=-1) + 1e-6
+def _point_to_segment_dist2(pts: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Squared distance from points (N, 3) to line segment a -> b."""
+    ab = b - a
+    len2 = float(np.dot(ab, ab))
+    if len2 < 1e-8:
+        d = pts - a[None, :]
+        return np.sum(d * d, axis=1)
+    t = np.clip(np.dot(pts - a[None, :], ab) / len2, 0.0, 1.0)
+    proj = a[None, :] + t[:, None] * ab[None, :]
+    d = pts - proj
+    return np.sum(d * d, axis=1)
 
-    # Pick top-4 nearest bones per vertex
-    top4_idx = np.argsort(dist2, axis=1)[:, :4].astype(np.uint16)
-    top4_d2 = np.take_along_axis(dist2, top4_idx, axis=1)
-    inv_w = 1.0 / (top4_d2 ** 1.5)
+
+def _compute_segment_skin_weights(
+    vertices: np.ndarray,
+    bones: List[Dict[str, Any]],
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Compute anatomically partitioned bone-segment LBS weights (JOINTS_0, WEIGHTS_0)."""
+    name_to_idx = {b["name"]: i for i, b in enumerate(bones)}
+    pos_map = {b["name"]: np.array(b["position"], dtype=np.float32) for b in bones}
+
+    y_hip = float(pos_map["hip_L"][1])
+    sh_x_l = float(pos_map["shoulder_L"][0])
+    sh_x_r = float(pos_map["shoulder_R"][0])
+    y_sh = float(pos_map["shoulder_L"][1])
+
+    # Precompute segment squared distances for each bone (parent -> bone)
+    n_verts = len(vertices)
+    n_bones = len(bones)
+    seg_d2 = np.full((n_verts, n_bones), 1e9, dtype=np.float32)
+
+    for j_idx, b in enumerate(bones):
+        p_name = b["parent"]
+        a = pos_map[p_name] if p_name else pos_map[b["name"]]
+        b_pt = pos_map[b["name"]]
+        seg_d2[:, j_idx] = _point_to_segment_dist2(vertices, a, b_pt) + 1e-6
+
+    # Enforce anatomical region masks so limbs never cross-bind
+    allowed = np.zeros((n_verts, n_bones), dtype=bool)
+    for i, (vx, vy, _) in enumerate(vertices):
+        if vy < y_hip - 0.015:
+            allowed_names = _LEG_L_BONES if vx >= 0.0 else _LEG_R_BONES
+        elif vx > sh_x_l * 0.88 and vy <= y_sh + 0.05:
+            allowed_names = _ARM_L_BONES
+        elif vx < sh_x_r * 0.88 and vy <= y_sh + 0.05:
+            allowed_names = _ARM_R_BONES
+        else:
+            allowed_names = _TORSO_HEAD_BONES
+
+        for bn in allowed_names:
+            if bn in name_to_idx:
+                allowed[i, name_to_idx[bn]] = True
+
+    masked_d2 = np.where(allowed, seg_d2, 1e9)
+    top4_idx = np.argsort(masked_d2, axis=1)[:, :4].astype(np.uint16)
+    top4_d2 = np.take_along_axis(masked_d2, top4_idx, axis=1)
+    inv_w = np.where(top4_d2 < 1e8, 1.0 / (top4_d2 ** 1.6), 0.0)
+    w_sum = np.sum(inv_w, axis=1, keepdims=True)
+    # Safety fallback if any row had zero allowed weight
+    inv_w = np.where(w_sum > 1e-8, inv_w, np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32))
     weights = (inv_w / np.sum(inv_w, axis=1, keepdims=True)).astype(np.float32)
     return top4_idx, weights
 
 
+def _build_facs_morph_deltas(vertices: np.ndarray, rig_data: Dict[str, Any]) -> Dict[str, np.ndarray]:
+    """Generate core FACS facial expression POSITION deltas (blink, jaw_open, smile, brow_furrow)."""
+    pos_map = {b["name"]: np.array(b["position"], dtype=np.float32) for b in rig_data["bones"]}
+    y_eye = float(pos_map["head"][1])
+    y_neck = float(pos_map["neck"][1])
+    head_h = max(0.18, (y_eye - y_neck) * 2.1)
+    y_mouth = y_eye - 0.30 * head_h
+    y_brow = y_eye + 0.14 * head_h
+
+    deltas: Dict[str, np.ndarray] = {}
+
+    # 1. blink: upper orbital/eyelid region closes slightly downward
+    d_blink = np.zeros_like(vertices, dtype=np.float32)
+    eye_mask = (np.abs(vertices[:, 1] - y_eye) < 0.025) & (vertices[:, 2] > 0.03) & (np.abs(vertices[:, 0]) > 0.015) & (np.abs(vertices[:, 0]) < 0.065)
+    d_blink[eye_mask, 1] = -0.008
+    deltas["blink"] = d_blink
+
+    # 2. jaw_open: lower jaw/chin drops along -Y and slightly -Z
+    d_jaw = np.zeros_like(vertices, dtype=np.float32)
+    jaw_mask = (vertices[:, 1] < y_mouth) & (vertices[:, 1] > y_neck + 0.03) & (vertices[:, 2] > 0.0)
+    falloff = np.clip((y_mouth - vertices[jaw_mask, 1]) / (0.35 * head_h), 0.0, 1.0)
+    d_jaw[jaw_mask, 1] = -0.018 * falloff
+    d_jaw[jaw_mask, 2] = -0.006 * falloff
+    deltas["jaw_open"] = d_jaw
+
+    # 3. smile: lip corners lift upward and outward
+    d_smile = np.zeros_like(vertices, dtype=np.float32)
+    corner_mask = (np.abs(vertices[:, 1] - y_mouth) < 0.025) & (vertices[:, 2] > 0.03) & (np.abs(vertices[:, 0]) > 0.015) & (np.abs(vertices[:, 0]) < 0.055)
+    d_smile[corner_mask, 1] = 0.008
+    d_smile[corner_mask, 0] = np.sign(vertices[corner_mask, 0]) * 0.006
+    deltas["smile"] = d_smile
+
+    # 4. brow_furrow: brow draws inward & downward
+    d_brow = np.zeros_like(vertices, dtype=np.float32)
+    brow_mask = (np.abs(vertices[:, 1] - y_brow) < 0.022) & (vertices[:, 2] > 0.03) & (np.abs(vertices[:, 0]) < 0.055)
+    d_brow[brow_mask, 1] = -0.006
+    d_brow[brow_mask, 0] = -np.sign(vertices[brow_mask, 0]) * 0.004
+    deltas["brow_furrow"] = d_brow
+
+    return deltas
+
+
 def attach_skin_and_animation_to_glb(glb_path: Path, rig_data: Dict[str, Any]) -> None:
-    """Inject 20-bone skin, JOINTS_0, WEIGHTS_0, inverseBindMatrices, and walk+shoulder animation into GLB."""
+    """Inject bone-segment skinning, FACS morph targets, and walk+shoulder-bend animation into GLB."""
     bones = rig_data["bones"]
     gltf_json, bin_buf = _read_glb(glb_path)
 
     nodes = gltf_json.setdefault("nodes", [])
-    # Find skin mesh node
     skin_node_idx = None
     skin_mesh_idx = None
+    eyes_node_idx = None
+    eyes_mesh_idx = None
     for idx, n in enumerate(nodes):
         if n.get("name") == "skin" and "mesh" in n:
             skin_node_idx = idx
             skin_mesh_idx = n["mesh"]
-            break
+        elif n.get("name") == "eyes" and "mesh" in n:
+            eyes_node_idx = idx
+            eyes_mesh_idx = n["mesh"]
+
     if skin_node_idx is None or skin_mesh_idx is None:
         return
 
@@ -152,7 +276,7 @@ def attach_skin_and_animation_to_glb(glb_path: Path, rig_data: Dict[str, Any]) -
     root_joint_idx = bone_name_to_node["root"]
     gltf_json["scenes"][0]["nodes"].append(root_joint_idx)
 
-    # 2. Inverse bind matrices (column-major float32)
+    # 2. Inverse bind matrices
     ibm_list = []
     for b in bones:
         x, y, z = b["position"]
@@ -160,30 +284,30 @@ def attach_skin_and_animation_to_glb(glb_path: Path, rig_data: Dict[str, Any]) -
         mat[0, 3] = -x
         mat[1, 3] = -y
         mat[2, 3] = -z
-        # glTF stores matrices column-major
         ibm_list.append(mat.T.flatten())
     ibm_arr = np.concatenate(ibm_list).astype(np.float32)
     ibm_bv = _append_bin(gltf_json, bin_buf, ibm_arr.tobytes())
     ibm_acc = len(gltf_json["accessors"])
     gltf_json["accessors"].append({
         "bufferView": ibm_bv,
-        "componentType": 5126,  # FLOAT
+        "componentType": 5126,
         "count": len(bones),
         "type": "MAT4",
     })
 
-    # 3. Skin weights for skin_mesh primitives
+    # 3. Skin weights + FACS morph targets on skin_mesh
     mesh = gltf_json["meshes"][skin_mesh_idx]
+    morph_names: List[str] = []
     for prim in mesh["primitives"]:
         pos_acc = prim["attributes"]["POSITION"]
-        verts = _read_accessor_vec3(gltf_json, bin_buf, pos_acc)
-        joints, weights = _compute_skin_weights(verts, bones)
+        verts = _read_accessor(gltf_json, bin_buf, pos_acc)
+        joints, weights = _compute_segment_skin_weights(verts, bones)
 
         j_bv = _append_bin(gltf_json, bin_buf, joints.tobytes(), target=34962)
         j_acc = len(gltf_json["accessors"])
         gltf_json["accessors"].append({
             "bufferView": j_bv,
-            "componentType": 5123,  # UNSIGNED_SHORT
+            "componentType": 5123,
             "count": len(verts),
             "type": "VEC4",
         })
@@ -192,13 +316,56 @@ def attach_skin_and_animation_to_glb(glb_path: Path, rig_data: Dict[str, Any]) -
         w_acc = len(gltf_json["accessors"])
         gltf_json["accessors"].append({
             "bufferView": w_bv,
-            "componentType": 5126,  # FLOAT
+            "componentType": 5126,
             "count": len(verts),
             "type": "VEC4",
         })
 
         prim["attributes"]["JOINTS_0"] = j_acc
         prim["attributes"]["WEIGHTS_0"] = w_acc
+
+        # FACS morph targets
+        deltas = _build_facs_morph_deltas(verts, rig_data)
+        targets = []
+        morph_names = list(deltas.keys())
+        for m_name in morph_names:
+            d_arr = deltas[m_name].astype(np.float32)
+            d_bv = _append_bin(gltf_json, bin_buf, d_arr.tobytes(), target=34962)
+            d_acc = len(gltf_json["accessors"])
+            gltf_json["accessors"].append({
+                "bufferView": d_bv,
+                "componentType": 5126,
+                "count": len(verts),
+                "type": "VEC3",
+                "min": d_arr.min(axis=0).tolist(),
+                "max": d_arr.max(axis=0).tolist(),
+            })
+            targets.append({"POSITION": d_acc})
+        prim["targets"] = targets
+
+    if morph_names:
+        mesh["weights"] = [0.0] * len(morph_names)
+        mesh["extras"] = {"targetNames": morph_names}
+
+    # Bind eyes rigidly to head bone
+    head_bone_idx = next(i for i, b in enumerate(bones) if b["name"] == "head")
+    if eyes_node_idx is not None and eyes_mesh_idx is not None:
+        eye_mesh = gltf_json["meshes"][eyes_mesh_idx]
+        for prim in eye_mesh["primitives"]:
+            e_verts = _read_accessor(gltf_json, bin_buf, prim["attributes"]["POSITION"])
+            ej = np.zeros((len(e_verts), 4), dtype=np.uint16)
+            ej[:, 0] = head_bone_idx
+            ew = np.zeros((len(e_verts), 4), dtype=np.float32)
+            ew[:, 0] = 1.0
+            ej_bv = _append_bin(gltf_json, bin_buf, ej.tobytes(), target=34962)
+            ej_acc = len(gltf_json["accessors"])
+            gltf_json["accessors"].append({"bufferView": ej_bv, "componentType": 5123, "count": len(e_verts), "type": "VEC4"})
+            ew_bv = _append_bin(gltf_json, bin_buf, ew.tobytes(), target=34962)
+            ew_acc = len(gltf_json["accessors"])
+            gltf_json["accessors"].append({"bufferView": ew_bv, "componentType": 5126, "count": len(e_verts), "type": "VEC4"})
+            prim["attributes"]["JOINTS_0"] = ej_acc
+            prim["attributes"]["WEIGHTS_0"] = ew_acc
+        nodes[eyes_node_idx]["skin"] = 0
 
     gltf_json["skins"] = [{
         "name": "human_anatomy_rig",
@@ -208,7 +375,7 @@ def attach_skin_and_animation_to_glb(glb_path: Path, rig_data: Dict[str, Any]) -
     }]
     nodes[skin_node_idx]["skin"] = 0
 
-    # 4. Add walk + shoulder-bend verification animation clip
+    # 4. Walk + shoulder-bend verification animation clip
     times = np.array([0.0, 0.5, 1.0, 1.5, 2.0], dtype=np.float32)
     t_bv = _append_bin(gltf_json, bin_buf, times.tobytes())
     t_acc = len(gltf_json["accessors"])
@@ -226,8 +393,8 @@ def attach_skin_and_animation_to_glb(glb_path: Path, rig_data: Dict[str, Any]) -
         "hip_R": [0.0, -0.32, 0.0, 0.38, 0.0],
         "knee_L": [0.0, 0.15, 0.55, 0.10, 0.0],
         "knee_R": [0.0, 0.55, 0.10, 0.15, 0.0],
-        "shoulder_L": [0.0, -0.25, 0.0, 0.30, 0.0],
-        "shoulder_R": [0.0, 0.30, 0.0, -0.25, 0.0],
+        "shoulder_L": [0.0, -0.28, 0.0, 0.34, 0.0],
+        "shoulder_R": [0.0, 0.34, 0.0, -0.28, 0.0],
     }
 
     samplers = []
@@ -238,18 +405,10 @@ def attach_skin_and_animation_to_glb(glb_path: Path, rig_data: Dict[str, Any]) -
         quats = np.array([_quat_from_euler_xyz(a, 0.0, 0.0) for a in angles], dtype=np.float32)
         q_bv = _append_bin(gltf_json, bin_buf, quats.tobytes())
         q_acc = len(gltf_json["accessors"])
-        gltf_json["accessors"].append({
-            "bufferView": q_bv,
-            "componentType": 5126,
-            "count": 5,
-            "type": "VEC4",
-        })
+        gltf_json["accessors"].append({"bufferView": q_bv, "componentType": 5126, "count": 5, "type": "VEC4"})
         samp_idx = len(samplers)
         samplers.append({"input": t_acc, "interpolation": "LINEAR", "output": q_acc})
-        channels.append({
-            "sampler": samp_idx,
-            "target": {"node": bone_name_to_node[b_name], "path": "rotation"},
-        })
+        channels.append({"sampler": samp_idx, "target": {"node": bone_name_to_node[b_name], "path": "rotation"}})
 
     gltf_json["animations"] = [{
         "name": "walk_and_shoulder_bend",
@@ -261,13 +420,94 @@ def attach_skin_and_animation_to_glb(glb_path: Path, rig_data: Dict[str, Any]) -
     _write_glb(glb_path, gltf_json, bin_buf)
 
 
+def evaluate_skinned_deformation(glb_path: Path) -> Dict[str, Any]:
+    """Evaluate Linear Blend Skinning (LBS) at animation keyframes to verify real limb & shoulder motion."""
+    gltf_json, bin_buf = _read_glb(glb_path)
+    skins = gltf_json.get("skins", [])
+    animations = gltf_json.get("animations", [])
+    nodes = gltf_json.get("nodes", [])
+
+    if not skins or not animations:
+        return {"ok": False, "reason": "Missing skin or animation"}
+
+    skin = skins[0]
+    joint_nodes = skin["joints"]
+    ibms = _read_accessor(gltf_json, bin_buf, skin["inverseBindMatrices"]).reshape(-1, 4, 4)
+    # glTF matrices are column-major -> transpose for row-major numpy matmul
+    ibms = np.transpose(ibms, (0, 2, 1))
+
+    # Build parent lookup among nodes
+    parent_of: Dict[int, int] = {}
+    for p_idx, n in enumerate(nodes):
+        for c_idx in n.get("children", []):
+            parent_of[c_idx] = p_idx
+
+    # Read animation keyframe rotations at keyframe index 1 (t=0.5s)
+    anim = animations[0]
+    rot_at_k1: Dict[int, np.ndarray] = {}
+    for ch in anim["channels"]:
+        samp = anim["samplers"][ch["sampler"]]
+        quats = _read_accessor(gltf_json, bin_buf, samp["output"])
+        rot_at_k1[ch["target"]["node"]] = quats[1]
+
+    # Forward kinematics world matrices
+    world_mats: Dict[int, np.ndarray] = {}
+
+    def get_world(n_idx: int) -> np.ndarray:
+        if n_idx in world_mats:
+            return world_mats[n_idx]
+        node = nodes[n_idx]
+        t = np.array(node.get("translation", [0.0, 0.0, 0.0]), dtype=np.float32)
+        q = rot_at_k1.get(n_idx, np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32))
+        local_m = _quat_to_mat4(q, t)
+        if n_idx in parent_of:
+            w_m = get_world(parent_of[n_idx]) @ local_m
+        else:
+            w_m = local_m
+        world_mats[n_idx] = w_m
+        return w_m
+
+    joint_mats = np.array([get_world(jn) @ ibms[i] for i, jn in enumerate(joint_nodes)], dtype=np.float32)
+
+    # Find skin mesh primitive
+    skin_node = next(n for n in nodes if n.get("name") == "skin")
+    prim = gltf_json["meshes"][skin_node["mesh"]]["primitives"][0]
+    verts = _read_accessor(gltf_json, bin_buf, prim["attributes"]["POSITION"])
+    j_idx = _read_accessor(gltf_json, bin_buf, prim["attributes"]["JOINTS_0"])
+    w_arr = _read_accessor(gltf_json, bin_buf, prim["attributes"]["WEIGHTS_0"])
+
+    weight_norm_err = float(np.max(np.abs(np.sum(w_arr, axis=1) - 1.0)))
+
+    # Apply LBS: v' = sum_k w_k * (M_{j_k} @ [v, 1])
+    v_hom = np.concatenate([verts, np.ones((len(verts), 1), dtype=np.float32)], axis=1)
+    deformed = np.zeros_like(verts)
+    for k in range(4):
+        mk = joint_mats[j_idx[:, k]]  # (N, 4, 4)
+        transformed = np.einsum("nij,nj->ni", mk, v_hom)[:, :3]
+        deformed += w_arr[:, k:k + 1] * transformed
+
+    finite_ok = bool(np.all(np.isfinite(deformed)))
+    disp = np.linalg.norm(deformed - verts, axis=1)
+    max_disp_m = float(np.max(disp))
+    mean_disp_m = float(np.mean(disp))
+
+    return {
+        "ok": finite_ok and weight_norm_err < 1e-3 and max_disp_m > 0.03,
+        "weight_norm_max_error": round(weight_norm_err, 6),
+        "max_vertex_displacement_m": round(max_disp_m, 4),
+        "mean_vertex_displacement_m": round(mean_disp_m, 4),
+        "finite_after_lbs": finite_ok,
+    }
+
+
 def verify_skinned_glb(glb_path: Path) -> Dict[str, Any]:
-    """Parse GLB and verify genuine skinning, weights, joints, and animation clip."""
+    """Parse GLB and verify genuine skinning, morph targets, weights, joints, and animation clip."""
     gltf_json, _ = _read_glb(glb_path)
     skins = gltf_json.get("skins", [])
     animations = gltf_json.get("animations", [])
     has_joints_attr = False
     has_weights_attr = False
+    morph_count = 0
     for mesh in gltf_json.get("meshes", []):
         for prim in mesh.get("primitives", []):
             attrs = prim.get("attributes", {})
@@ -275,12 +515,17 @@ def verify_skinned_glb(glb_path: Path) -> Dict[str, Any]:
                 has_joints_attr = True
             if "WEIGHTS_0" in attrs:
                 has_weights_attr = True
+            morph_count = max(morph_count, len(prim.get("targets", [])))
+
+    lbs_check = evaluate_skinned_deformation(glb_path) if skins and animations else {"ok": False}
 
     return {
         "skin_count": len(skins),
         "joint_count": len(skins[0].get("joints", [])) if skins else 0,
         "has_joints_0": has_joints_attr,
         "has_weights_0": has_weights_attr,
+        "morph_target_count": morph_count,
         "animation_count": len(animations),
         "animation_names": [a.get("name") for a in animations],
+        "lbs_deformation_check": lbs_check,
     }

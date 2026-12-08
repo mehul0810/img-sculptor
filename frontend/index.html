@@ -5,107 +5,108 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>img-sculptor — AI 3D Human Anatomy Studio</title>
   <style>
-    :root {
-      --bg: #0b0e14;
-      --panel: #131822;
-      --border: #232b3b;
-      --text: #e6edf3;
-      --muted: #8b949e;
-      --accent: #4f8cff;
-      --ok: #2ea043;
-    }
+    :root { --bg:#0b0e14; --panel:#131822; --border:#232b3b; --text:#e6edf3; --muted:#8b949e; --accent:#4f8cff; }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
-    aside { width: 360px; background: var(--panel); border-right: 1px solid var(--border); padding: 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+    aside { width: 375px; background: var(--panel); border-right: 1px solid var(--border); padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
     main { flex: 1; position: relative; }
-    h1 { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+    h1 { font-size: 18px; font-weight: 700; }
     .sub { font-size: 12px; color: var(--muted); }
-    label { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; margin-bottom: 4px; }
-    textarea, select, input[type="file"] { width: 100%; background: #0d1117; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
-    textarea { min-height: 70px; resize: vertical; }
+    label { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; margin-bottom: 3px; }
+    textarea, select, input[type="file"] { width: 100%; background: #0d1117; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; font-size: 12px; }
+    textarea { min-height: 60px; resize: vertical; }
     input[type="range"] { width: 100%; accent-color: var(--accent); }
     button { background: var(--accent); color: #fff; border: none; border-radius: 8px; padding: 10px 14px; font-weight: 600; font-size: 13px; cursor: pointer; }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
-    .btn-secondary { background: #1f2737; color: var(--text); border: 1px solid var(--border); text-decoration: none; text-align: center; padding: 9px 12px; border-radius: 8px; font-size: 13px; display: block; }
-    .card { background: #0d1117; border: 1px solid var(--border); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-    .layers { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .btn-secondary { background: #1f2737; color: var(--text); border: 1px solid var(--border); text-decoration: none; text-align: center; padding: 8px 12px; border-radius: 8px; font-size: 12px; display: block; cursor: pointer; }
+    .card { background: #0d1117; border: 1px solid var(--border); border-radius: 10px; padding: 11px; display: flex; flex-direction: column; gap: 8px; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
     .layer-toggle { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
     .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: rgba(46,160,67,0.18); color: #56d364; }
-    #hud { position: absolute; top: 14px; right: 14px; background: rgba(19,24,34,0.85); backdrop-filter: blur(8px); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; font-size: 12px; max-width: 280px; }
+    #hud { position: absolute; top: 14px; right: 14px; background: rgba(19,24,34,0.88); backdrop-filter: blur(8px); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; font-size: 12px; max-width: 320px; line-height: 1.45; }
   </style>
 </head>
 <body>
   <aside>
     <div>
       <h1>img-sculptor</h1>
-      <div class="sub">AI-Native 3D Human Anatomy Engine</div>
+      <div class="sub">AI-Native 3D Human Anatomy &amp; Skinned GLB Studio</div>
     </div>
 
     <div class="card">
       <div>
         <label>Prompt</label>
-        <textarea id="prompt">Athletic female sprinter, 175cm, warm olive skin, defined shoulders</textarea>
+        <textarea id="prompt">Fictional clothed survivor, 176cm, hazel eyes</textarea>
       </div>
-      <div>
-        <label>Reference Image (Optional)</label>
-        <input type="file" id="image" accept="image/*" />
+      <div class="grid2">
+        <div>
+          <label>Front Ref</label>
+          <input type="file" id="frontImg" accept="image/*" />
+        </div>
+        <div>
+          <label>Side Ref</label>
+          <input type="file" id="sideImg" accept="image/*" />
+        </div>
+        <div>
+          <label>Back Ref</label>
+          <input type="file" id="backImg" accept="image/*" />
+        </div>
+        <div>
+          <label>Held-Out 3/4</label>
+          <input type="file" id="heldOutImg" accept="image/*" />
+        </div>
       </div>
-      <div>
-        <label>Quality Profile</label>
-        <select id="quality">
-          <option value="draft">Draft (Fast)</option>
-          <option value="balanced">Balanced</option>
-          <option value="high" selected>High</option>
-          <option value="ultra">Ultra</option>
-        </select>
-      </div>
-      <div>
-        <label>Pose</label>
-        <select id="pose">
-          <option value="a_pose" selected>A-Pose (Rig Ready)</option>
-          <option value="t_pose">T-Pose</option>
-          <option value="contrapposto">Contrapposto</option>
-          <option value="athletic">Athletic Stance</option>
-        </select>
+      <div class="grid2">
+        <div>
+          <label>Quality</label>
+          <select id="quality">
+            <option value="draft">Draft</option>
+            <option value="balanced">Balanced</option>
+            <option value="high" selected>High</option>
+            <option value="ultra">Ultra</option>
+          </select>
+        </div>
+        <div>
+          <label>Pose</label>
+          <select id="pose">
+            <option value="a_pose" selected>A-Pose</option>
+            <option value="t_pose">T-Pose</option>
+            <option value="contrapposto">Contrapposto</option>
+            <option value="athletic">Athletic</option>
+          </select>
+        </div>
       </div>
     </div>
 
     <div class="card">
-      <div>
-        <label>Height <span id="v_height">175 cm</span></label>
-        <input type="range" id="height" min="150" max="205" value="175" />
-      </div>
-      <div>
-        <label>Muscle Mass <span id="v_muscle">0.65</span></label>
-        <input type="range" id="muscle" min="0.1" max="1.0" step="0.05" value="0.65" />
-      </div>
-      <div>
-        <label>Body Fat <span id="v_fat">0.15</span></label>
-        <input type="range" id="fat" min="0.06" max="0.40" step="0.02" value="0.15" />
-      </div>
-      <div>
-        <label>Skin Melanin <span id="v_melanin">0.35</span></label>
-        <input type="range" id="melanin" min="0.05" max="0.95" step="0.05" value="0.35" />
-      </div>
+      <div><label>Height <span id="v_height">176 cm</span></label><input type="range" id="height" min="150" max="205" value="176" /></div>
+      <div><label>Muscle Mass <span id="v_muscle">0.60</span></label><input type="range" id="muscle" min="0.1" max="1.0" step="0.05" value="0.60" /></div>
+      <div><label>Body Fat <span id="v_fat">0.16</span></label><input type="range" id="fat" min="0.06" max="0.40" step="0.02" value="0.16" /></div>
+      <div><label>Skin Melanin <span id="v_melanin">0.35</span></label><input type="range" id="melanin" min="0.05" max="0.95" step="0.05" value="0.35" /></div>
     </div>
 
-    <button id="generateBtn">Generate 3D Human</button>
+    <button id="generateBtn">Generate Skinned 3D Character</button>
+
+    <div class="card">
+      <label>Animation &amp; FACS Expressions</label>
+      <button id="animBtn" class="btn-secondary" disabled>Play Walk &amp; Shoulder Bend</button>
+      <div><label>Smile <span id="v_smile">0.00</span></label><input type="range" id="m_smile" min="0" max="1" step="0.05" value="0" /></div>
+      <div><label>Jaw Open <span id="v_jaw">0.00</span></label><input type="range" id="m_jaw" min="0" max="1" step="0.05" value="0" /></div>
+      <div><label>Blink <span id="v_blink">0.00</span></label><input type="range" id="m_blink" min="0" max="1" step="0.05" value="0" /></div>
+    </div>
 
     <div class="card">
       <label>Anatomical Layers (X-Ray)</label>
-      <div class="layers">
+      <div class="grid2">
         <label class="layer-toggle"><input type="checkbox" id="chk_skin" checked /> Skin</label>
         <label class="layer-toggle"><input type="checkbox" id="chk_eyes" checked /> Eyes</label>
         <label class="layer-toggle"><input type="checkbox" id="chk_muscles" checked /> Muscles</label>
         <label class="layer-toggle"><input type="checkbox" id="chk_skeleton" checked /> Skeleton</label>
       </div>
-      <div>
-        <label>Skin Opacity (X-Ray) <span id="v_xray">1.00</span></label>
-        <input type="range" id="xray" min="0.05" max="1.0" step="0.05" value="1.0" />
-      </div>
+      <div><label>Skin Opacity <span id="v_xray">1.00</span></label><input type="range" id="xray" min="0.05" max="1.0" step="0.05" value="1.0" /></div>
     </div>
 
-    <a id="downloadBtn" class="btn-secondary" style="display:none;" download>Download .GLB Asset</a>
+    <a id="downloadBtn" class="btn-secondary" style="display:none;" download>Download Skinned .GLB</a>
   </aside>
 
   <main id="viewport">
@@ -139,30 +140,33 @@
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.1;
     container.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(0, 0.95, 0);
     controls.update();
 
-    // 3-point studio lighting
     scene.add(new THREE.HemisphereLight(0xdbe8ff, 0x1a1f2b, 0.85));
-    const key = new THREE.DirectionalLight(0xfff1e0, 2.2);
-    key.position.set(2.2, 3.0, 2.8);
-    scene.add(key);
-    const fill = new THREE.DirectionalLight(0xa6c8ff, 0.9);
-    fill.position.set(-2.5, 1.5, 1.5);
-    scene.add(fill);
-    const rim = new THREE.DirectionalLight(0xffffff, 1.3);
-    rim.position.set(0, 2.2, -2.5);
-    scene.add(rim);
-
-    const grid = new THREE.GridHelper(4, 20, 0x263042, 0x171d28);
-    scene.add(grid);
+    const key = new THREE.DirectionalLight(0xfff1e0, 2.2); key.position.set(2.2, 3.0, 2.8); scene.add(key);
+    const fill = new THREE.DirectionalLight(0xa6c8ff, 0.9); fill.position.set(-2.5, 1.5, 1.5); scene.add(fill);
+    const rim = new THREE.DirectionalLight(0xffffff, 1.3); rim.position.set(0, 2.2, -2.5); scene.add(rim);
+    scene.add(new THREE.GridHelper(4, 20, 0x263042, 0x171d28));
 
     let currentRoot = null;
+    let mixer = null;
+    let action = null;
+    let playing = false;
+    let skinMeshRef = null;
+    const clock = new THREE.Clock();
     const loader = new GLTFLoader();
+
+    function applyMorphs() {
+      if (!skinMeshRef || !skinMeshRef.morphTargetInfluences) return;
+      // Order from glb_skinner.py: blink (0), jaw_open (1), smile (2), brow_furrow (3)
+      skinMeshRef.morphTargetInfluences[0] = parseFloat(document.getElementById('m_blink').value);
+      skinMeshRef.morphTargetInfluences[1] = parseFloat(document.getElementById('m_jaw').value);
+      skinMeshRef.morphTargetInfluences[2] = parseFloat(document.getElementById('m_smile').value);
+    }
 
     function applyLayerVisibility() {
       if (!currentRoot) return;
@@ -197,17 +201,32 @@
       });
     });
 
+    [['m_smile', 'v_smile'], ['m_jaw', 'v_jaw'], ['m_blink', 'v_blink']].forEach(([id, vid]) => {
+      document.getElementById(id).addEventListener('input', (e) => {
+        document.getElementById(vid).textContent = parseFloat(e.target.value).toFixed(2);
+        applyMorphs();
+      });
+    });
+
     [['height', 'v_height', ' cm'], ['muscle', 'v_muscle', ''], ['fat', 'v_fat', ''], ['melanin', 'v_melanin', '']].forEach(([id, vid, suf]) => {
       document.getElementById(id).addEventListener('input', (e) => {
         document.getElementById(vid).textContent = e.target.value + suf;
       });
     });
 
+    document.getElementById('animBtn').addEventListener('click', () => {
+      if (!action) return;
+      playing = !playing;
+      action.paused = !playing;
+      if (playing && !action.isRunning()) action.play();
+      document.getElementById('animBtn').textContent = playing ? 'Pause Walk & Shoulder Bend' : 'Play Walk & Shoulder Bend';
+    });
+
     document.getElementById('generateBtn').addEventListener('click', async () => {
       const btn = document.getElementById('generateBtn');
       const status = document.getElementById('statusText');
       btn.disabled = true;
-      status.textContent = 'Generating anatomy...';
+      status.textContent = 'Generating & verifying skinning...';
 
       const form = new FormData();
       form.append('prompt', document.getElementById('prompt').value);
@@ -217,8 +236,10 @@
       form.append('muscle_mass', document.getElementById('muscle').value);
       form.append('body_fat', document.getElementById('fat').value);
       form.append('skin_melanin', document.getElementById('melanin').value);
-      const imgFile = document.getElementById('image').files[0];
-      if (imgFile) form.append('image', imgFile);
+      [['frontImg', 'front'], ['sideImg', 'side'], ['backImg', 'back'], ['heldOutImg', 'held_out']].forEach(([elId, keyName]) => {
+        const f = document.getElementById(elId).files[0];
+        if (f) form.append(keyName, f);
+      });
 
       try {
         const res = await fetch('/api/generate', { method: 'POST', body: form });
@@ -226,11 +247,13 @@
         if (!res.ok) throw new Error(data.detail || 'Generation failed');
 
         const qr = data.manifest.quality_report;
-        status.innerHTML = `<span class="badge">${qr.qualification_level}</span> ${qr.metrics.execution_time_s}s`;
+        const m = qr.metrics;
+        status.innerHTML = `<span class="badge">${qr.qualification_level}</span> ${m.execution_time_s}s`;
         document.getElementById('metricsText').innerHTML =
-          `Skin: ${qr.metrics.skin_faces} faces (watertight: ${qr.metrics.skin_watertight})<br>` +
-          `Muscles: ${qr.metrics.muscles_faces} faces | Bones: ${qr.metrics.rig_bone_count}<br>` +
-          `Height: ${qr.metrics.measured_height_m}m`;
+          `Mode: ${m.generator_mode}<br>` +
+          `Renderer: ${m.render_backend_used} | GPU ran: ${m.gpu_executed}<br>` +
+          `Skin: ${m.skin_faces} faces | Morphs: ${m.glb_morph_targets} | Bones: ${m.rig_bone_count}<br>` +
+          `Peak Mem: ${m.peak_python_memory_mb} MB | Mean IoU: ${m.mean_silhouette_iou}`;
 
         const dl = document.getElementById('downloadBtn');
         dl.href = data.glb_url;
@@ -240,7 +263,22 @@
           if (currentRoot) scene.remove(currentRoot);
           currentRoot = gltf.scene;
           scene.add(currentRoot);
+          skinMeshRef = null;
+          currentRoot.traverse((o) => {
+            if (o.isMesh && (o.name || '').toLowerCase().includes('skin')) skinMeshRef = o;
+          });
           applyLayerVisibility();
+          applyMorphs();
+
+          mixer = new THREE.AnimationMixer(currentRoot);
+          if (gltf.animations && gltf.animations.length > 0) {
+            action = mixer.clipAction(gltf.animations[0]);
+            action.play();
+            action.paused = true;
+            playing = false;
+            document.getElementById('animBtn').disabled = false;
+            document.getElementById('animBtn').textContent = 'Play Walk & Shoulder Bend';
+          }
         });
       } catch (err) {
         status.textContent = 'Error: ' + err.message;
@@ -257,6 +295,8 @@
 
     function animate() {
       requestAnimationFrame(animate);
+      const dt = clock.getDelta();
+      if (mixer && playing) mixer.update(dt);
       controls.update();
       renderer.render(scene, camera);
     }

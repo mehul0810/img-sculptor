@@ -60,6 +60,7 @@ def ensure_metal_binary() -> Optional[Path]:
                 "-framework", "CoreGraphics",
                 "-framework", "ImageIO",
                 "-framework", "UniformTypeIdentifiers",
+                "-framework", "Vision",
                 str(SWIFT_SRC),
                 "-o",
                 str(METAL_BIN),
@@ -112,3 +113,22 @@ def metalfx_upscale(input_png: Path, output_png: Path, width: int, height: int) 
         return output_png.exists() and output_png.stat().st_size > 0
     except Exception:
         return False
+
+
+def vision_analyze_image(image_path: Path) -> Optional[dict]:
+    """Run Apple Vision body pose & face detection when on macOS, returning None otherwise."""
+    bin_path = ensure_metal_binary()
+    if bin_path is None:
+        return None
+    try:
+        out = subprocess.check_output(
+            [str(bin_path), "analyze-image", str(image_path)],
+            text=True,
+            timeout=15,
+        )
+        data = json.loads(out)
+        if data.get("vision_available"):
+            return data
+        return None
+    except Exception:
+        return None

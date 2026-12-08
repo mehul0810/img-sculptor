@@ -37,10 +37,13 @@ from img_sculptor.core.schemas import (
 )
 from img_sculptor.pipeline.evaluator import evaluate_asset
 from img_sculptor.pipeline.exporter import export_asset_package
-from img_sculptor.pipeline.renderer import render_multiview_previews
+from img_sculptor.pipeline.renderer import render_multiview_previews, render_silhouette_mask
 from img_sculptor.vision.image_analyzer import analyze_reference_image
 from img_sculptor.vision.prompt_parser import parse_prompt_to_genome
-from img_sculptor.vision.reference_fitter import fit_genome_from_multiview
+from img_sculptor.vision.reference_fitter import (
+    fit_genome_from_multiview,
+    optimize_genome_to_silhouettes,
+)
 
 
 def _apply_materials(
@@ -78,6 +81,7 @@ def create_asset(
     views: Optional[dict[str, Optional[str | Path]]] = None,
     quality: Optional[QualityProfile] = None,
     genome_overrides: Optional[AnatomyGenome] = None,
+    render_backend: str = "auto",
 ) -> AssetPackageManifest:
     """Execute end-to-end human character generation, rendering, evaluation, and export."""
     t0 = time.perf_counter()
@@ -104,6 +108,14 @@ def create_asset(
         ref_analysis.observed.update(mv_analysis.observed)
         ref_analysis.inferred.update(mv_analysis.inferred)
         ref_analysis.limitations = mv_analysis.limitations
+        if genome_overrides is None:
+            genome = optimize_genome_to_silhouettes(
+                genome=genome,
+                silhouettes=ref_silhouettes,
+                build_skin_fn=lambda g: build_skin_and_eyes(compute_landmarks(g), g, radial_segments=20)[0],
+                render_mask_fn=render_silhouette_mask,
+                max_iters=budget.max_refinement_iters,
+            )
 
     # 2. Compute anatomical landmarks & rig
     landmarks = compute_landmarks(genome)
@@ -126,14 +138,18 @@ def create_asset(
         out_path, skin_mesh, eyes_mesh, muscles_mesh, skeleton_mesh, textures, rig_data
     )
 
-    # 6. Multi-angle renders (with MetalFX GPU spatial upscaling when available)
+    # 6. Multi-angle renders (Blender-optional, texture-sampled perspective fallback + MetalFX)
     base_rgb = tuple(float(c) for c in _skin_base_rgb(genome))
-    render_paths, metalfx_used = render_multiview_previews(
+    render_paths, metalfx_used, render_backend_used = render_multiview_previews(
         skin_mesh,
         base_rgb=base_rgb,
         output_dir=out_path,
         resolution=budget.render_resolution,
         use_metalfx=hw.metalfx_spatial_supported,
+        albedo_img=textures.albedo,
+        blender_path=hw.blender_path,
+        render_backend=render_backend,
+        glb_path=Path(artifacts["glb"]),
     )
     for k, v in render_paths.items():
         artifacts[f"render_{k}"] = v
@@ -161,6 +177,7 @@ def create_asset(
     report.metrics["metal4_supported"] = hw.metal4_supported
     report.metrics["gpu_executed"] = metalfx_used
     report.metrics["metalfx_upscaled"] = metalfx_used
+    report.metrics["render_backend_used"] = render_backend_used
 
     providers = [generator_mode, "software-pbr-renderer"]
     if metalfx_used:

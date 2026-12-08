@@ -4,6 +4,7 @@ import MetalFX
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
+import Vision
 
 struct MetalCapabilities: Codable {
     let available: Bool
@@ -14,6 +15,15 @@ struct MetalCapabilities: Codable {
     let supports_metal4: Bool
     let supports_metalfx_spatial: Bool
     let supports_metalfx_temporal: Bool
+    let supports_vision: Bool
+}
+
+struct VisionAnalysisResult: Codable {
+    let vision_available: Bool
+    let face_detected: Bool
+    let body_pose_detected: Bool
+    let face_box_norm: [Double]?
+    let body_joints_norm: [String: [Double]]
 }
 
 func queryCapabilities() -> MetalCapabilities {
@@ -26,7 +36,8 @@ func queryCapabilities() -> MetalCapabilities {
             supports_metal3: false,
             supports_metal4: false,
             supports_metalfx_spatial: false,
-            supports_metalfx_temporal: false
+            supports_metalfx_temporal: false,
+            supports_vision: true
         )
     }
 
@@ -50,7 +61,65 @@ func queryCapabilities() -> MetalCapabilities {
         supports_metal3: metal3,
         supports_metal4: metal4,
         supports_metalfx_spatial: fxSpatial,
-        supports_metalfx_temporal: fxTemporal
+        supports_metalfx_temporal: fxTemporal,
+        supports_vision: true
+    )
+}
+
+func analyzeImageVision(imagePath: String) -> VisionAnalysisResult {
+    let url = URL(fileURLWithPath: imagePath)
+    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+          let cgImg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+        return VisionAnalysisResult(
+            vision_available: false,
+            face_detected: false,
+            body_pose_detected: false,
+            face_box_norm: nil,
+            body_joints_norm: [:]
+        )
+    }
+
+    let handler = VNImageRequestHandler(cgImage: cgImg, options: [:])
+    let faceReq = VNDetectFaceRectanglesRequest()
+    let poseReq = VNDetectHumanBodyPoseRequest()
+
+    do {
+        try handler.perform([faceReq, poseReq])
+    } catch {
+        return VisionAnalysisResult(
+            vision_available: false,
+            face_detected: false,
+            body_pose_detected: false,
+            face_box_norm: nil,
+            body_joints_norm: [:]
+        )
+    }
+
+    var faceBox: [Double]? = nil
+    if let f = faceReq.results?.first {
+        let bb = f.boundingBox
+        faceBox = [
+            Double(bb.origin.x),
+            Double(bb.origin.y),
+            Double(bb.size.width),
+            Double(bb.size.height),
+        ]
+    }
+
+    var joints: [String: [Double]] = [:]
+    if let obs = poseReq.results?.first,
+       let pts = try? obs.recognizedPoints(.all) {
+        for (key, pt) in pts where pt.confidence > 0.25 {
+            joints[key.rawValue.rawValue] = [Double(pt.location.x), Double(pt.location.y), Double(pt.confidence)]
+        }
+    }
+
+    return VisionAnalysisResult(
+        vision_available: true,
+        face_detected: faceBox != nil,
+        body_pose_detected: !joints.isEmpty,
+        face_box_norm: faceBox,
+        body_joints_norm: joints
     )
 }
 
@@ -210,6 +279,14 @@ if args.count >= 2 && args[1] == "info" {
         print(str)
     }
     exit(0)
+} else if args.count == 3 && args[1] == "analyze-image" {
+    let res = analyzeImageVision(imagePath: args[2])
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    if let data = try? encoder.encode(res), let str = String(data: data, encoding: .utf8) {
+        print(str)
+    }
+    exit(0)
 } else if args.count == 6 && args[1] == "upscale" {
     let inPath = args[2]
     let outPath = args[3]
@@ -226,6 +303,6 @@ if args.count >= 2 && args[1] == "info" {
         exit(1)
     }
 } else {
-    fputs("Usage:\n  img-sculptor-metal info\n  img-sculptor-metal upscale <in.png> <out.png> <width> <height>\n", stderr)
+    fputs("Usage:\n  img-sculptor-metal info\n  img-sculptor-metal analyze-image <img.png>\n  img-sculptor-metal upscale <in.png> <out.png> <width> <height>\n", stderr)
     exit(1)
 }

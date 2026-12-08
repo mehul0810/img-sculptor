@@ -114,7 +114,9 @@ def evaluate_asset(
         and skin_info.get("joint_count", 0) >= 16
         and skin_info.get("has_joints_0", False)
         and skin_info.get("has_weights_0", False)
+        and skin_info.get("morph_target_count", 0) >= 4
         and skin_info.get("animation_count", 0) >= 1
+        and skin_info.get("lbs_deformation_check", {}).get("ok", False)
     )
     has_uv = hasattr(skin_mesh.visual, "uv") and skin_mesh.visual.uv is not None and len(skin_mesh.visual.uv) == skin_verts
     if has_uv and glb_valid and skinned_ok:
@@ -194,7 +196,9 @@ def evaluate_asset(
             "rig_bone_count": rig_data.get("bone_count", 0),
             "glb_skin_count": skin_info.get("skin_count", 0),
             "glb_has_weights": skin_info.get("has_weights_0", False),
+            "glb_morph_targets": skin_info.get("morph_target_count", 0),
             "glb_animations": skin_info.get("animation_names", []),
+            "glb_lbs_deformation": skin_info.get("lbs_deformation_check", {}),
             "measured_height_m": round(measured_height_m, 4),
             "target_height_m": round(target_height_m, 4),
             "height_error_pct": round(height_error_pct, 2),

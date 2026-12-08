@@ -1,10 +1,10 @@
-"""FastAPI server exposing generation, validation, and Three.js AI Studio UI."""
+"""FastAPI server exposing multi-view generation, validation, and Three.js AI Studio UI."""
 
 from __future__ import annotations
 
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
@@ -22,6 +22,19 @@ FRONTEND_FILE = ROOT_DIR / "frontend" / "index.html"
 app = FastAPI(title="img-sculptor AI 3D Anatomy Engine", version="0.1.0")
 
 
+async def _save_upload(job_id: str, tag: str, up: Optional[UploadFile]) -> Optional[Path]:
+    if up is None or not up.filename:
+        return None
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    suffix = Path(up.filename).suffix.lower() or ".png"
+    dest = UPLOADS_DIR / f"{job_id}_{tag}{suffix}"
+    content = await up.read()
+    if len(content) > 50 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail=f"Uploaded {tag} image exceeds 50MB limit.")
+    dest.write_bytes(content)
+    return dest
+
+
 @app.get("/api/health")
 def health():
     return {"status": "ok", "engine": "img-sculptor", "version": "0.1.0"}
@@ -34,28 +47,31 @@ def doctor():
 
 @app.post("/api/generate")
 async def generate(
-    prompt: str = Form("Athletic human character, 175cm, defined musculature"),
+    prompt: str = Form("Fictional clothed survivor, 176cm, hazel eyes"),
     quality: str = Form("high"),
+    render_backend: str = Form("auto"),
     height_cm: Optional[float] = Form(None),
     muscle_mass: Optional[float] = Form(None),
     body_fat: Optional[float] = Form(None),
     skin_melanin: Optional[float] = Form(None),
     pose: Optional[str] = Form(None),
     image: Optional[UploadFile] = File(None),
+    front: Optional[UploadFile] = File(None),
+    side: Optional[UploadFile] = File(None),
+    back: Optional[UploadFile] = File(None),
+    held_out: Optional[UploadFile] = File(None),
 ):
     job_id = uuid.uuid4().hex[:10]
     out_dir = OUTPUTS_DIR / job_id
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    saved_img: Optional[Path] = None
-    if image is not None and image.filename:
-        UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-        suffix = Path(image.filename).suffix.lower() or ".png"
-        saved_img = UPLOADS_DIR / f"{job_id}{suffix}"
-        content = await image.read()
-        if len(content) > 50 * 1024 * 1024:
-            raise HTTPException(status_code=400, detail="Uploaded image exceeds 50MB limit.")
-        saved_img.write_bytes(content)
+    views: Dict[str, Optional[Path]] = {
+        "front": await _save_upload(job_id, "front", front or image),
+        "side": await _save_upload(job_id, "side", side),
+        "back": await _save_upload(job_id, "back", back),
+        "three_quarter": await _save_upload(job_id, "held_out", held_out),
+    }
+    views_clean = {k: v for k, v in views.items() if v is not None}
 
     genome: AnatomyGenome = parse_prompt_to_genome(prompt)
     if height_cm is not None:
@@ -72,9 +88,11 @@ async def generate(
     manifest = create_asset(
         prompt=prompt,
         output_dir=out_dir,
-        image_path=saved_img,
+        image_path=views_clean.get("front"),
+        views=views_clean or None,
         quality=QualityProfile(quality),
         genome_overrides=genome,
+        render_backend=render_backend,
     )
     return {
         "job_id": job_id,
