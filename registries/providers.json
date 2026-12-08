@@ -2,13 +2,13 @@
   "version": "0.1.0",
   "providers": [
     {
-      "id": "native-anatomy-engine",
-      "kind": "3d-generation",
+      "id": "procedural-mannequin-fallback",
+      "kind": "3d-generation-fallback",
       "license": "MIT",
       "commercial_use": true,
       "local_only": true,
       "default": true,
-      "description": "Deterministic + parametric layered human anatomy engine (skeleton, muscles, skin, eyes, rig, PBR textures)."
+      "description": "Explicitly labeled procedural mannequin fallback (skeleton, muscles, skin, eyes, skinned rig, PBR textures). Not a substitute for photorealistic scan/neural fitting."
     },
     {
       "id": "native-cv-analyzer",

@@ -117,6 +117,58 @@ def _render_mesh_view(
     return Image.fromarray(img_buf.astype(np.uint8))
 
 
+def render_silhouette_mask(
+    mesh: trimesh.Trimesh,
+    yaw_deg: float,
+    resolution: Tuple[int, int] = (256, 320),
+) -> np.ndarray:
+    """Render an untextured binary silhouette mask (bool HxW) for reference IoU comparison."""
+    w, h = resolution
+    verts = mesh.vertices.copy()
+    faces = mesh.faces
+    normals = mesh.face_normals.copy()
+
+    rad = math.radians(yaw_deg)
+    c, s = math.cos(rad), math.sin(rad)
+    rot_y = np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=np.float64)
+    v_rot = verts @ rot_y.T
+    n_rot = normals @ rot_y.T
+
+    mins = v_rot.min(axis=0)
+    maxs = v_rot.max(axis=0)
+    span_y = max(1e-4, maxs[1] - mins[1])
+    scale = (h * 0.84) / span_y
+    cx = (mins[0] + maxs[0]) * 0.5
+    cy = (mins[1] + maxs[1]) * 0.5
+
+    px = (v_rot[:, 0] - cx) * scale + w * 0.5
+    py = h * 0.5 - (v_rot[:, 1] - cy) * scale
+
+    mask = np.zeros((h, w), dtype=bool)
+    front_faces = faces[n_rot[:, 2] > -0.05]
+    for tri in front_faces:
+        x0, y0 = px[tri[0]], py[tri[0]]
+        x1, y1 = px[tri[1]], py[tri[1]]
+        x2, y2 = px[tri[2]], py[tri[2]]
+        min_x = max(0, int(math.floor(min(x0, x1, x2))))
+        max_x = min(w - 1, int(math.ceil(max(x0, x1, x2))))
+        min_y = max(0, int(math.floor(min(y0, y1, y2))))
+        max_y = min(h - 1, int(math.ceil(max(y0, y1, y2))))
+        if min_x > max_x or min_y > max_y:
+            continue
+        denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+        if abs(denom) < 1e-6:
+            continue
+        xs = np.arange(min_x, max_x + 1, dtype=np.float32)[None, :]
+        ys = np.arange(min_y, max_y + 1, dtype=np.float32)[:, None]
+        w0 = ((y1 - y2) * (xs - x2) + (x2 - x1) * (ys - y2)) / denom
+        w1 = ((y2 - y0) * (xs - x2) + (x0 - x2) * (ys - y2)) / denom
+        w2 = 1.0 - w0 - w1
+        inside = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4)
+        mask[min_y:max_y + 1, min_x:max_x + 1] |= inside
+    return mask
+
+
 def render_multiview_previews(
     skin_mesh: trimesh.Trimesh,
     base_rgb: Tuple[float, float, float],

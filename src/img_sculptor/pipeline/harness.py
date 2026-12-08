@@ -40,6 +40,7 @@ from img_sculptor.pipeline.exporter import export_asset_package
 from img_sculptor.pipeline.renderer import render_multiview_previews
 from img_sculptor.vision.image_analyzer import analyze_reference_image
 from img_sculptor.vision.prompt_parser import parse_prompt_to_genome
+from img_sculptor.vision.reference_fitter import fit_genome_from_multiview
 
 
 def _apply_materials(
@@ -74,6 +75,7 @@ def create_asset(
     prompt: str,
     output_dir: str | Path,
     image_path: Optional[str | Path] = None,
+    views: Optional[dict[str, Optional[str | Path]]] = None,
     quality: Optional[QualityProfile] = None,
     genome_overrides: Optional[AnatomyGenome] = None,
 ) -> AssetPackageManifest:
@@ -87,10 +89,21 @@ def create_asset(
     hw = inspect_hardware()
     profile = quality or hw.recommended_profile
     budget = get_budget(profile)
+    generator_mode = "procedural_mannequin_fallback"
 
-    # 1. Parse prompt & analyze reference image
+    # 1. Parse prompt & fit from multi-view reference silhouettes
     genome = genome_overrides if genome_overrides is not None else parse_prompt_to_genome(prompt)
-    ref_analysis, genome = analyze_reference_image(image_path, genome)
+    view_map = dict(views or {})
+    if image_path is not None and "front" not in view_map:
+        view_map["front"] = image_path
+
+    front_img = view_map.get("front")
+    ref_analysis, genome = analyze_reference_image(front_img, genome)
+    genome, mv_analysis, ref_silhouettes = fit_genome_from_multiview(genome, view_map)
+    if mv_analysis.has_reference_image:
+        ref_analysis.observed.update(mv_analysis.observed)
+        ref_analysis.inferred.update(mv_analysis.inferred)
+        ref_analysis.limitations = mv_analysis.limitations
 
     # 2. Compute anatomical landmarks & rig
     landmarks = compute_landmarks(genome)
@@ -135,6 +148,8 @@ def create_asset(
         rig_data=rig_data,
         render_paths=render_paths,
         glb_path=Path(artifacts["glb"]),
+        reference_silhouettes=ref_silhouettes or None,
+        generator_mode=generator_mode,
     )
 
     _, peak_bytes = tracemalloc.get_traced_memory()
@@ -144,18 +159,20 @@ def create_asset(
     report.metrics["execution_time_s"] = elapsed_s
     report.metrics["peak_python_memory_mb"] = round(peak_bytes / (1024 ** 2), 2)
     report.metrics["metal4_supported"] = hw.metal4_supported
+    report.metrics["gpu_executed"] = metalfx_used
     report.metrics["metalfx_upscaled"] = metalfx_used
 
-    providers = ["native-anatomy-engine", "software-pbr-renderer"]
+    providers = [generator_mode, "software-pbr-renderer"]
     if metalfx_used:
         providers.append("apple-metal4-metalfx")
-    if image_path is not None:
-        providers.append("native-cv-analyzer")
+    if view_map:
+        providers.append("multiview-silhouette-fitter")
 
     manifest = AssetPackageManifest(
         asset_id=uuid.uuid4().hex[:12],
         created_at=datetime.now(timezone.utc).isoformat(),
         prompt=prompt,
+        generator_mode=generator_mode,
         quality_profile=profile,
         genome=genome,
         reference_analysis=ref_analysis,
@@ -164,7 +181,7 @@ def create_asset(
         artifacts=artifacts,
         provenance=build_provenance(
             prompt=prompt,
-            image_path=Path(image_path) if image_path else None,
+            image_path=Path(front_img) if front_img else None,
             quality=profile.value,
             providers_used=providers,
         ),

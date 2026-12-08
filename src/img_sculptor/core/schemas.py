@@ -124,6 +124,7 @@ class AssetPackageManifest(BaseModel):
     asset_id: str
     created_at: str
     prompt: str
+    generator_mode: str = "procedural_mannequin_fallback"
     quality_profile: QualityProfile
     genome: AnatomyGenome
     reference_analysis: ReferenceAnalysis

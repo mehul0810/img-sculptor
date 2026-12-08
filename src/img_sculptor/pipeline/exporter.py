@@ -9,6 +9,7 @@ from typing import Dict
 import trimesh
 
 from img_sculptor.anatomy.materials import SkinTextureSet
+from img_sculptor.pipeline.glb_skinner import attach_skin_and_animation_to_glb
 
 
 def export_asset_package(
@@ -45,6 +46,7 @@ def export_asset_package(
     glb_path = output_dir / "model.glb"
     glb_bytes = scene.export(file_type="glb")
     glb_path.write_bytes(glb_bytes)
+    attach_skin_and_animation_to_glb(glb_path, rig_data)
 
     # Export individual editable OBJs
     skin_obj = output_dir / "skin.obj"

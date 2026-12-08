@@ -39,7 +39,11 @@ def main(argv: list[str] | None = None) -> int:
     # create
     p_create = sub.add_parser("create", help="Generate a 3D human character")
     p_create.add_argument("--prompt", default="Photorealistic athletic human character", help="Natural-language description")
-    p_create.add_argument("--image", default=None, help="Optional reference image path")
+    p_create.add_argument("--image", default=None, help="Optional front reference image path")
+    p_create.add_argument("--front", default=None, help="Optional front reference image path")
+    p_create.add_argument("--side", default=None, help="Optional side reference image path")
+    p_create.add_argument("--back", default=None, help="Optional back reference image path")
+    p_create.add_argument("--held-out", default=None, help="Optional held-out three-quarter reference image for IoU")
     p_create.add_argument(
         "--quality",
         choices=[q.value for q in QualityProfile],
@@ -83,10 +87,19 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "create":
         q = QualityProfile(args.quality) if args.quality else None
+        views = {
+            k: v for k, v in {
+                "front": args.front or args.image,
+                "side": args.side,
+                "back": args.back,
+                "three_quarter": args.held_out,
+            }.items() if v is not None
+        }
         manifest = create_asset(
             prompt=args.prompt,
             output_dir=args.output,
-            image_path=args.image,
+            image_path=args.front or args.image,
+            views=views or None,
             quality=q,
         )
         if args.json:

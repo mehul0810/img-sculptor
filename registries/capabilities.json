@@ -15,7 +15,16 @@
     },
     "layered_human_anatomy": {
       "status": "verified",
-      "description": "Generates multi-layer 3D human anatomy: skeletal structure, superficial musculature, continuous dermal skin envelope with facial landmarks, and multi-part eyes."
+      "kind": "procedural_mannequin_fallback",
+      "description": "Procedural mannequin fallback generating multi-layer anatomy (skeleton, muscles, skin envelope, eyes). Explicitly labeled as a mannequin fallback, not photorealistic neural reconstruction."
+    },
+    "multiview_silhouette_fitting": {
+      "status": "verified",
+      "description": "Extracts foreground silhouettes from front/side/back references, fits anthropometric proportions, and evaluates Mask IoU including held-out three-quarter views."
+    },
+    "skinned_glb_export": {
+      "status": "verified",
+      "description": "Exports glTF 2.0 GLB with genuine JOINTS_0, WEIGHTS_0, skins, inverseBindMatrices, and a walk + shoulder-bend verification animation clip."
     },
     "pbr_skin_materials": {
       "status": "verified",
