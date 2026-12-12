@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image
 import trimesh
 
-from img_sculptor.api.server import app
+from img_sculptor.api import server
 from img_sculptor.core.schemas import QualityProfile
 from img_sculptor.pipeline.harness import create_asset
 from img_sculptor.pipeline.renderer import render_silhouette_mask
@@ -50,7 +50,8 @@ def _render_independent_views(tmp_path: Path) -> dict[str, Path]:
     return views
 
 
-def test_web_api_and_cli_fitting_parity_and_explicit_overrides(tmp_path: Path):
+def test_web_api_and_cli_fitting_parity_and_explicit_overrides(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(server, "OUTPUTS_DIR", tmp_path / "api")
     views = _render_independent_views(tmp_path)
     prompt = "Fictional clothed survivor, 176cm"
 
@@ -64,7 +65,7 @@ def test_web_api_and_cli_fitting_parity_and_explicit_overrides(tmp_path: Path):
     )
 
     # 2. Web API run without manual overrides -> must match CLI exactly
-    client = TestClient(app)
+    client = TestClient(server.app, base_url="http://localhost")
     with (
         open(views["front"], "rb") as f_front,
         open(views["side"], "rb") as f_side,

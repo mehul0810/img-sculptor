@@ -30,7 +30,7 @@
   <aside>
     <div>
       <h1>img-sculptor</h1>
-      <div class="sub">AI-Native 3D Human Anatomy &amp; Skinned GLB Studio</div>
+      <div class="sub">Procedural human modeling and GLB preview</div>
     </div>
 
     <div class="card">
@@ -38,6 +38,7 @@
         <label>Prompt</label>
         <textarea id="prompt">Fictional clothed survivor, 176cm, hazel eyes</textarea>
       </div>
+      <p class="sub">Reference limits: 50 MB per image, 100 MB combined, 16 megapixels per image.</p>
       <div class="grid2">
         <div>
           <label>Front Ref</label>
@@ -120,8 +121,8 @@
   <script type="importmap">
     {
       "imports": {
-        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
-        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+        "three": "/studio-assets/build/three.module.min.js",
+        "three/addons/": "/studio-assets/"
       }
     }
   </script>
@@ -247,16 +248,13 @@
       try {
         const res = await fetch('/api/generate', { method: 'POST', body: form });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Generation failed');
+        if (!res.ok) throw new Error(Array.isArray(data.detail) ? data.detail.map((issue) => issue.msg).join('; ') : (data.detail || 'Generation failed'));
 
         const qr = data.manifest.quality_report;
         const m = qr.metrics;
-        status.innerHTML = `<span class="badge">${qr.qualification_level}</span> ${m.execution_time_s}s`;
-        document.getElementById('metricsText').innerHTML =
-          `Mode: ${m.generator_mode}<br>` +
-          `Renderer: ${m.render_backend_used} | GPU ran: ${m.gpu_executed}<br>` +
-          `Skin: ${m.skin_faces} faces | Morphs: ${m.glb_morph_targets} | Bones: ${m.rig_bone_count}<br>` +
-          `Peak Mem: ${m.peak_python_memory_mb} MB | Mean IoU: ${m.mean_silhouette_iou}`;
+        status.textContent = `${m.functional_mesh ? qr.qualification_level : "Unqualified"} · ${m.execution_time_s}s`;
+        document.getElementById('metricsText').textContent =
+          `Renderer: ${m.render_backend_used}. Skin: ${m.skin_faces} faces. Outline overlap: ${m.mean_silhouette_iou}.`;
 
         const dl = document.getElementById('downloadBtn');
         dl.href = data.glb_url;

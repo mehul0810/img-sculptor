@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import struct
 from pathlib import Path
 from typing import Dict, List, Optional
 
 import numpy as np
+from PIL import Image
 import trimesh
 
+from img_sculptor.anatomy.atlas import SURFACE_LAYOUT
 from img_sculptor.core.schemas import (
     AnatomyGenome,
     DefectItem,
@@ -15,19 +18,22 @@ from img_sculptor.core.schemas import (
     QualityReport,
 )
 from img_sculptor.pipeline.glb_skinner import validate_glb_with_khronos, verify_skinned_glb
+from img_sculptor.pipeline.material_check import inspect_surface_materials
 from img_sculptor.pipeline.renderer import render_silhouette_mask
 from img_sculptor.vision.reference_fitter import (
+    MASK_SIZE,
+    VIEW_YAWS,
     ViewSilhouette,
+    align_mask,
+    canonical_view_mask,
+    usable_mask,
     compute_face_crop_iou,
     compute_mask_iou,
 )
 
-_VIEW_YAW = {
-    "front": 0.0,
-    "three_quarter": 35.0,
-    "side": 90.0,
-    "back": 180.0,
-}
+BODY_IOU = .65
+HEAD_IOU = .50
+OUTLINE_GATES = {"L3_reference_silhouette_match", "L3_head_outline_match"}
 
 
 def evaluate_asset(
@@ -42,11 +48,14 @@ def evaluate_asset(
     reference_silhouettes: Optional[Dict[str, ViewSilhouette]] = None,
     generator_mode: str = "procedural_mannequin_fallback",
     reference_source: str = "none",
+    reference_hashes: Optional[Dict[str, str]] = None,
+    surface_layout: Optional[str] = None,
 ) -> QualityReport:
     """Run quantitative quality gates and assign evidence-backed QualificationLevel."""
     passed: List[str] = []
     failed: List[str] = []
     defects: List[DefectItem] = []
+    skipped: Dict[str, str] = {}
 
     skin_finite = bool(np.all(np.isfinite(skin_mesh.vertices)))
     skin_watertight = bool(skin_mesh.is_watertight)
@@ -81,7 +90,7 @@ def evaluate_asset(
         ))
 
     bounds = skin_mesh.bounds
-    measured_height_m = float(bounds[1][1] - bounds[0][1])
+    measured_height_m = float(bounds[1][1] - bounds[0][1]) if bounds is not None and skin_finite else 0.0
     target_height_m = genome.height_cm / 100.0
     height_error_pct = abs(measured_height_m - target_height_m) / max(1e-4, target_height_m) * 100.0
 
@@ -113,9 +122,35 @@ def evaluate_asset(
 
     # Genuine glTF 2.0 skinning & animation clip verification
     glb_valid = glb_path.exists() and glb_path.stat().st_size > 1024
-    skin_info = verify_skinned_glb(glb_path) if glb_valid else {}
+    surface_info = None
+    if SURFACE_LAYOUT in (surface_layout, rig_data.get("surface_layout"), skin_mesh.metadata.get("surface_layout")):
+        surface_info = inspect_surface_materials(glb_path)
+        if surface_info["ok"]:
+            passed.append("L2_embedded_surface_materials")
+        else:
+            failed.append("L2_embedded_surface_materials")
+            defects.append(DefectItem(
+                code="INVALID_SURFACE_MATERIALS", severity="error", region="materials",
+                message="Exported surface material validation failed: " + "; ".join(surface_info["errors"]),
+                suggested_fix="Regenerate the embedded material maps, UVs and tangents.",
+            ))
+    try:
+        skin_info = verify_skinned_glb(glb_path) if glb_valid else {}
+    except (ValueError, KeyError, IndexError, OSError, TypeError, StopIteration, struct.error):
+        skin_info = {}
     khronos_res = validate_glb_with_khronos(glb_path) if glb_valid else None
-    khronos_ok = (khronos_res is None) or (khronos_res.get("valid", False) and khronos_res.get("numErrors", 1) == 0)
+    validator_status = "not_run"
+    if khronos_res is None:
+        skipped["L2_khronos_conformance"] = "External conformance check not enabled or GLB missing."
+    elif khronos_res.get("execution_error"):
+        validator_status = "execution_error"
+        failed.append("L2_khronos_conformance")
+    elif khronos_res["valid"] and khronos_res["numErrors"] == 0:
+        validator_status = "passed"
+        passed.append("L2_khronos_conformance")
+    else:
+        validator_status = "invalid"
+        failed.append("L2_khronos_conformance")
     skinned_ok = (
         skin_info.get("skin_count", 0) >= 1
         and skin_info.get("joint_count", 0) >= 16
@@ -124,7 +159,6 @@ def evaluate_asset(
         and skin_info.get("morph_target_count", 0) >= 4
         and skin_info.get("animation_count", 0) >= 1
         and skin_info.get("lbs_deformation_check", {}).get("ok", False)
-        and khronos_ok
     )
     has_uv = hasattr(skin_mesh.visual, "uv") and skin_mesh.visual.uv is not None and len(skin_mesh.visual.uv) == skin_verts
     if has_uv and glb_valid and skinned_ok:
@@ -139,78 +173,81 @@ def evaluate_asset(
             suggested_fix="Run attach_skin_and_animation_to_glb on exported GLB.",
         ))
 
-    renders_ok = len(render_paths) >= 4 and all(Path(p).exists() and Path(p).stat().st_size > 500 for p in render_paths.values())
+    def valid_preview(path: str) -> bool:
+        try:
+            with Image.open(path) as image:
+                if image.format != "PNG" or image.width < 64 or image.height < 64:
+                    return False
+                image.verify()
+                return True
+        except (OSError, SyntaxError, Image.DecompressionBombError):
+            return False
+
+    required_views = {"front", "three_quarter", "side_profile", "back"}
+    renders_ok = required_views <= render_paths.keys() and all(
+        valid_preview(render_paths[name])
+        for name in required_views
+    )
     if renders_ok:
         passed.append("L2_multiview_renders_present")
     else:
         failed.append("L2_multiview_renders_present")
 
-    # Reference-driven untextured silhouette IoU evaluation (full-body & separate face crop)
     silhouette_ious: Dict[str, float] = {}
     face_ious: Dict[str, float] = {}
-    mean_iou = 0.0
-    mean_face_iou = 0.0
-    if reference_silhouettes:
-        for view_name, ref_sil in reference_silhouettes.items():
-            yaw = _VIEW_YAW.get(view_name, 0.0)
-            pred_mask = render_silhouette_mask(
-                skin_mesh, yaw_deg=yaw, resolution=(ref_sil.mask.shape[1], ref_sil.mask.shape[0])
-            )
-            silhouette_ious[view_name] = compute_mask_iou(ref_sil.mask, pred_mask)
-            face_ious[view_name] = compute_face_crop_iou(ref_sil.mask, pred_mask)
-        mean_iou = round(float(np.mean(list(silhouette_ious.values()))), 4)
-        mean_face_iou = round(float(np.mean(list(face_ious.values()))), 4)
-        if mean_iou >= 0.65:
-            passed.append("L3_reference_silhouette_match")
-        else:
-            failed.append("L3_reference_silhouette_match")
-            defects.append(DefectItem(
-                code="LOW_REFERENCE_SILHOUETTE_IOU",
-                severity="warning",
-                region="reference_fidelity",
-                message=f"Mean untextured silhouette IoU {mean_iou:.3f} is below 0.65 threshold.",
-                suggested_fix="Refine proportions/silhouette fitting against reference views.",
-            ))
-        if mean_face_iou >= 0.50:
-            passed.append("L3_face_silhouette_match")
-        else:
-            failed.append("L3_face_silhouette_match")
-            defects.append(DefectItem(
-                code="LOW_FACE_SILHOUETTE_IOU",
-                severity="warning",
-                region="face_fidelity",
-                message=f"Mean face-crop IoU {mean_face_iou:.3f} is below 0.50 threshold.",
-                suggested_fix="Refine cranial/facial proportions against reference views.",
-            ))
-    else:
-        failed.append("L3_reference_silhouette_match")
-        defects.append(DefectItem(
-            code="NO_REFERENCE_SILHOUETTE_EVIDENCE",
-            severity="info",
-            region="reference_fidelity",
-            message="No reference silhouettes provided; mannequin fallback capped at L2.",
-            suggested_fix="Provide front/side/back (+ held-out 3/4) reference views for L3 evaluation.",
-        ))
+    rejected_views = []
+    if skin_finite and skin_faces:
+        for name, view in (reference_silhouettes or {}).items():
+            if name not in VIEW_YAWS or not usable_mask(view):
+                rejected_views.append(name)
+                continue
+            canonical = canonical_view_mask(name, view)
+            pred = render_silhouette_mask(skin_mesh, VIEW_YAWS[name], MASK_SIZE)
+            ref_aligned = align_mask(canonical, MASK_SIZE)
+            pred_aligned = align_mask(pred, MASK_SIZE)
+            silhouette_ious[name] = compute_mask_iou(ref_aligned, pred_aligned)
+            face_ious[name] = compute_face_crop_iou(ref_aligned, pred_aligned)
 
-    # Honest qualification level assignment
-    if "L0_non_empty_valid_mesh" not in passed:
-        level = QualificationLevel.L0_FUNCTIONAL
-    elif not failed and generator_mode != "procedural_mannequin_fallback":
-        level = QualificationLevel.L3_HIGH_FIDELITY
-    elif "L2_layered_anatomy_and_rig" in passed and "L2_skinned_glb_and_animation" in passed:
-        level = QualificationLevel.L2_PRODUCTION_PREPARED
-    elif "L1_metric_height_accuracy" in passed:
-        level = QualificationLevel.L1_STRUCTURALLY_VALID
+    hashes = reference_hashes or {}
+    required = {"front", "side", "back", "three_quarter"}
+    distinct = required <= hashes.keys() and len({hashes[name] for name in required}) == len(required)
+    if reference_source != "user_supplied" or not distinct or not required <= silhouette_ious.keys():
+        skipped["L3_reference_silhouette_match"] = (
+            "Requires distinct usable front, side, back and a user-designated held-out view."
+        )
     else:
-        level = QualificationLevel.L0_FUNCTIONAL
+        gates = (
+            ("L3_reference_silhouette_match", silhouette_ious, BODY_IOU, "LOW_REFERENCE_SILHOUETTE_IOU"),
+            ("L3_head_outline_match", face_ious, HEAD_IOU, "LOW_FACE_SILHOUETTE_IOU"),
+        )
+        for gate, scores, minimum, code in gates:
+            if min(scores[name] for name in required) >= minimum:
+                passed.append(gate)
+            else:
+                failed.append(gate)
+                defects.append(DefectItem(
+                    code=code, severity="warning", region="reference_fidelity",
+                    message=f"One or more reference views fell below {minimum:.2f} silhouette overlap.",
+                    suggested_fix="Check alignment and improve fitting on the front, side and back views.",
+                ))
+    skipped["L3_independent_likeness"] = "Independent facial likeness and anatomical fidelity checks are not implemented."
+
+    level = QualificationLevel.L0_FUNCTIONAL
+    if not any(gate.startswith(("L0_", "L1_")) for gate in failed):
+        level = QualificationLevel.L1_STRUCTURALLY_VALID
+        if not any(gate.startswith("L2_") for gate in [*failed, *skipped]):
+            level = QualificationLevel.L2_PRODUCTION_PREPARED
 
     return QualityReport(
         qualification_level=level,
         passed_gates=passed,
         failed_gates=failed,
+        skipped_gates=skipped,
         metrics={
+            "functional_mesh": "L0_non_empty_valid_mesh" in passed,
             "generator_mode": generator_mode,
             "reference_source": reference_source,
+            "capture_independence_verified": False,
             "skin_vertices": skin_verts,
             "skin_faces": skin_faces,
             "skin_watertight": skin_watertight,
@@ -220,6 +257,7 @@ def evaluate_asset(
             "rig_bone_count": rig_data.get("bone_count", 0),
             "glb_skin_count": skin_info.get("skin_count", 0),
             "glb_has_weights": skin_info.get("has_weights_0", False),
+            "surface_materials": surface_info,
             "glb_morph_targets": skin_info.get("morph_target_count", 0),
             "glb_animations": skin_info.get("animation_names", []),
             "glb_lbs_deformation": skin_info.get("lbs_deformation_check", {}),
@@ -230,14 +268,17 @@ def evaluate_asset(
             "target_height_m": round(target_height_m, 4),
             "height_error_pct": round(height_error_pct, 2),
             "silhouette_ious": silhouette_ious,
-            "mean_silhouette_iou": mean_iou,
+            "mean_silhouette_iou": round(float(np.mean(list(silhouette_ious.values()))), 4) if silhouette_ious else 0.0,
+            "synthetic_consistency_ious": silhouette_ious if reference_source.startswith("prompt_generated") else {},
+            "unusable_reference_views": rejected_views,
             "face_ious": face_ious,
-            "mean_face_iou": mean_face_iou,
+            "mean_face_iou": round(float(np.mean(list(face_ious.values()))), 4) if face_ious else 0.0,
+            "khronos_status": validator_status,
             "glb_size_bytes": glb_path.stat().st_size if glb_path.exists() else 0,
         },
         defects=defects,
         notes=[
-            "Procedural mannequin fallback is explicitly capped at L2 (Production-Prepared) and never claims L3+ photorealism.",
+            "Body and head-outline overlap measure shape in projection. Likeness and anatomical fidelity remain unverified.",
             "L4-L5 require runtime engine playback verification (e.g. Last Hope / Godot / Unreal / Unity) and photorealistic scan/neural reconstruction.",
         ],
     )

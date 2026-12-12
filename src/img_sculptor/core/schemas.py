@@ -15,6 +15,18 @@ class QualityProfile(str, Enum):
     PRODUCTION = "production"
 
 
+class RenderBackend(str, Enum):
+    AUTO = "auto"
+    SOFTWARE = "software"
+    BLENDER = "blender"
+
+
+class GeneratorMode(str, Enum):
+    AUTO = "auto"
+    CLOTHED = "clothed"
+    MANNEQUIN = "mannequin"
+
+
 class PosePreset(str, Enum):
     A_POSE = "a_pose"
     T_POSE = "t_pose"
@@ -81,6 +93,7 @@ class ReferenceAnalysis(BaseModel):
 class HardwareProfile(BaseModel):
     """Detected host hardware and software capabilities."""
 
+    external_tools_probed: bool = True
     os_name: str
     arch: str
     cpu_count: int
@@ -113,9 +126,17 @@ class QualityReport(BaseModel):
     qualification_level: QualificationLevel
     passed_gates: List[str] = Field(default_factory=list)
     failed_gates: List[str] = Field(default_factory=list)
+    skipped_gates: Dict[str, str] = Field(default_factory=dict)
     metrics: Dict[str, Any] = Field(default_factory=dict)
     defects: List[DefectItem] = Field(default_factory=list)
     notes: List[str] = Field(default_factory=list)
+
+
+class ReferenceEvidence(BaseModel):
+    mask: str
+    mask_sha256: str
+    input_sha256: str
+    role: str
 
 
 class AssetPackageManifest(BaseModel):
@@ -132,3 +153,9 @@ class AssetPackageManifest(BaseModel):
     quality_report: QualityReport
     artifacts: Dict[str, str] = Field(default_factory=dict)
     provenance: Dict[str, Any] = Field(default_factory=dict)
+    reference_source: str = "none"
+    reference_evidence: Dict[str, ReferenceEvidence] = Field(default_factory=dict)
+    locked_genome_fields: List[str] = Field(default_factory=list)
+    render_backend_requested: str = "auto"
+    parent_asset_id: Optional[str] = None
+    refinement_status: Optional[str] = None

@@ -1,18 +1,12 @@
 ---
 name: img-sculptor
-description: Autonomous AI-native 3D human anatomy & asset generation engine. Use when asked to generate, reconstruct, validate, refine, or export anatomically accurate 3D human characters from natural-language prompts or reference images.
+description: Generate, fit, validate, refine, and export procedural human assets locally.
 ---
 
 # img-sculptor Agent Skill
 
-## Workflow
-
-1. **Environment Check**: Run `img-sculptor doctor --json` to inspect CPU/GPU (Apple Silicon Metal/MPS, CUDA), available RAM, Python packages, and optional Blender binary.
-2. **Select Quality Profile**: Choose `draft`, `balanced`, `high`, `ultra`, or `production` based on the user's request and available hardware memory.
-3. **Execute Creation**:
-   - Run `img-sculptor create --prompt "<description>" [--image <path>] --quality <profile> --output <dir> --json`.
-   - Inspect the returned JSON `qualification_level`, `defect_report`, and `artifacts`.
-4. **Closed-Loop Refinement**:
-   - If `qualification_level` is below target or `defect_report.defects` is non-empty, run `img-sculptor refine <dir> --json`.
-5. **Final Verification**:
-   - Run `img-sculptor validate <dir> --json` and report the exact verified qualification level, resource measurements, and exported artifact paths.
+1. Run `img-sculptor setup --json` and inspect its readiness checks. Install from the README if the command is missing.
+2. Use `create --prompt "<description>" --output <new-directory> --json`. Pass real references as `--front`, `--side`, `--back`, and `--held-out`. Label independently generated concept views with `--reference-origin prompt_generated_external`. Omitting images uses the built-in procedural reference renderer in auto mode.
+3. Read `quality_report.passed_gates`, `failed_gates`, `skipped_gates`, and `metrics`. Report outline agreement separately from likeness. With the external validator disabled, qualification stops at L1 even if the local export checks pass. Default generation uses the built-in CPU renderer and outdoor clothing template.
+4. If actionable checks fail, run `img-sculptor refine <directory> --json`. Inspect `refinement_status` and the returned artifact paths. A successful candidate has a new package directory and identifies the parent asset.
+5. Run `img-sculptor validate <final-directory> --json`. Report which checks passed or were unavailable, the evidence origin, and the generated artifact paths.

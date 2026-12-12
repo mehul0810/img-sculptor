@@ -12,6 +12,7 @@ from img_sculptor.anatomy.clothed_fitter import (
     generate_clothed_textures,
     parse_clothing_spec,
 )
+from img_sculptor.anatomy.materials import create_eye_material, create_skin_material
 from img_sculptor.anatomy.proportions import compute_landmarks
 from img_sculptor.core.schemas import AnatomyGenome
 from img_sculptor.pipeline.renderer import _render_mesh_view
@@ -36,9 +37,11 @@ def generate_multiview_references(
 
     clothing = parse_clothing_spec(prompt)
     lm = compute_landmarks(genome)
-    ref_mesh, _ = build_clothed_human_mesh(lm, genome, clothing, radial_segments=32)
+    ref_mesh, eyes = build_clothed_human_mesh(lm, genome, clothing, radial_segments=32)
     tex = generate_clothed_textures(genome, clothing, size=512)
 
+    eyes.visual.material = create_eye_material(genome)
+    ref_mesh.visual.material = create_skin_material(genome, tex)
     view_yaws = {
         "front": 0.0,
         "side": 90.0,
@@ -53,6 +56,7 @@ def generate_multiview_references(
             yaw_deg=yaw,
             resolution=resolution,
             albedo_img=tex.albedo,
+            eyes_mesh=eyes,
         )
         out_p = ref_dir / f"{name}.png"
         img.save(out_p)

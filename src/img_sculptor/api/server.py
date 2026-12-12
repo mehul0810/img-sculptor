@@ -1,119 +1,190 @@
-"""FastAPI server exposing multi-view generation, validation, and Three.js AI Studio UI."""
+"""Loopback-only Studio API for local character generation."""
 
 from __future__ import annotations
 
+import asyncio
+import tempfile
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.datastructures import Headers
+from starlette.formparsers import MultiPartException
 
+from img_sculptor import __version__
+from img_sculptor.core.config import data_directory
 from img_sculptor.core.hardware import inspect_hardware
-from img_sculptor.core.schemas import PosePreset, QualityProfile
+from img_sculptor.core.provenance import ALLOWED_IMAGE_EXTENSIONS, MAX_IMAGE_BYTES
+from img_sculptor.core.schemas import GeneratorMode, PosePreset, QualityProfile, RenderBackend
 from img_sculptor.pipeline.harness import create_asset
 
-ROOT_DIR = Path(__file__).resolve().parents[3]
-OUTPUTS_DIR = ROOT_DIR / "outputs"
-UPLOADS_DIR = ROOT_DIR / "uploads"
-FRONTEND_FILE = ROOT_DIR / "frontend" / "index.html"
+STUDIO_DIR = Path(__file__).resolve().parents[1] / "resources" / "studio"
+OUTPUTS_DIR = data_directory() / "outputs"
+MAX_UPLOAD_BYTES = 2 * MAX_IMAGE_BYTES
+MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + 1024 * 1024
 
-app = FastAPI(title="img-sculptor AI 3D Anatomy Engine", version="0.1.0")
+app = FastAPI(title="img-sculptor Studio", version=__version__)
 
 
-async def _save_upload(job_id: str, tag: str, up: Optional[UploadFile]) -> Optional[Path]:
-    if up is None or not up.filename:
-        return None
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    suffix = Path(up.filename).suffix.lower() or ".png"
-    dest = UPLOADS_DIR / f"{job_id}_{tag}{suffix}"
-    content = await up.read()
-    if len(content) > 50 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail=f"Uploaded {tag} image exceeds 50MB limit.")
-    dest.write_bytes(content)
-    return dest
+class GenerationLimits:
+    """Bound the request before multipart parsing and admit one generation per process."""
+
+    def __init__(self, app):
+        self.app = app
+        self.busy = False
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != "/api/generate":
+            await self.app(scope, receive, send)
+            return
+
+        headers = Headers(scope=scope)
+        origin = headers.get("origin")
+        expected_origin = f'{scope["scheme"]}://{headers.get("host")}'
+        if origin is not None and origin != expected_origin:
+            await JSONResponse({"detail": "Open Studio on this server to submit images."}, 403)(scope, receive, send)
+            return
+
+        content_length = headers.get("content-length")
+        if content_length is not None:
+            if not content_length.isascii() or not content_length.isdecimal() or len(content_length) > 12:
+                await JSONResponse({"detail": "Invalid Content-Length."}, 400)(scope, receive, send)
+                return
+            if int(content_length) > MAX_REQUEST_BYTES:
+                await JSONResponse({"detail": "Upload request exceeds the total size limit."}, 413)(scope, receive, send)
+                return
+
+        if self.busy:
+            await JSONResponse({"detail": "A generation is already running."}, 429)(scope, receive, send)
+            return
+
+        self.busy = True
+        received = 0
+        exceeded = False
+
+        async def bounded_receive():
+            nonlocal received, exceeded
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+            if received > MAX_REQUEST_BYTES:
+                exceeded = True
+                # Let Starlette close its temporary multipart files on parse failure.
+                raise MultiPartException("Upload request exceeds the total size limit.")
+            return message
+
+        async def bounded_send(message):
+            if exceeded and message["type"] == "http.response.start":
+                message = {**message, "status": 413}
+            await send(message)
+
+        try:
+            await self.app(scope, bounded_receive, bounded_send)
+        finally:
+            self.busy = False
+
+
+app.add_middleware(GenerationLimits)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+app.mount("/studio-assets", StaticFiles(directory=STUDIO_DIR / "vendor"), name="studio-assets")
+
+
+async def _save_upload(directory: Path, tag: str, upload: UploadFile, remaining: int) -> tuple[Path, int]:
+    suffix = Path(upload.filename or "").suffix.lower()
+    if suffix not in ALLOWED_IMAGE_EXTENSIONS:
+        raise HTTPException(422, detail=f"Unsupported {tag} image extension.")
+    dest = directory / f"{tag}{suffix}"
+    written = 0
+    with dest.open("wb") as stream:
+        while chunk := await upload.read(1024 * 1024):
+            written += len(chunk)
+            if written > MAX_IMAGE_BYTES:
+                raise HTTPException(413, detail=f"Uploaded {tag} image exceeds 50 MB.")
+            if written > remaining:
+                raise HTTPException(413, detail="Reference images exceed 100 MB combined.")
+            await asyncio.to_thread(stream.write, chunk)
+    if not written:
+        raise HTTPException(422, detail=f"The {tag} image is empty.")
+    return dest, written
 
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "engine": "img-sculptor", "version": "0.1.0"}
+    return {"status": "ok", "engine": "img-sculptor", "version": __version__}
 
 
 @app.get("/api/doctor")
 def doctor():
-    return inspect_hardware().model_dump()
+    return inspect_hardware(probe_tools=True).model_dump()
 
 
 @app.post("/api/generate")
 async def generate(
-    prompt: str = Form("Fictional clothed survivor, 176cm, hazel eyes"),
-    quality: str = Form("high"),
-    render_backend: str = Form("auto"),
-    mode: str = Form("auto"),
-    height_cm: Optional[float] = Form(None),
-    muscle_mass: Optional[float] = Form(None),
-    body_fat: Optional[float] = Form(None),
-    skin_melanin: Optional[float] = Form(None),
-    pose: Optional[str] = Form(None),
-    image: Optional[UploadFile] = File(None),
-    front: Optional[UploadFile] = File(None),
-    side: Optional[UploadFile] = File(None),
-    back: Optional[UploadFile] = File(None),
-    held_out: Optional[UploadFile] = File(None),
+    prompt: str = Form("Fictional clothed survivor, 176cm, hazel eyes", max_length=4000),
+    quality: QualityProfile = Form(QualityProfile.HIGH),
+    render_backend: RenderBackend = Form(RenderBackend.AUTO),
+    mode: GeneratorMode = Form(GeneratorMode.AUTO),
+    height_cm: float | None = Form(None, ge=120, le=220),
+    muscle_mass: float | None = Form(None, ge=0, le=1),
+    body_fat: float | None = Form(None, ge=0.05, le=0.45),
+    skin_melanin: float | None = Form(None, ge=0, le=1),
+    pose: PosePreset | None = Form(None),
+    image: UploadFile | None = File(None),
+    front: UploadFile | None = File(None),
+    side: UploadFile | None = File(None),
+    back: UploadFile | None = File(None),
+    held_out: UploadFile | None = File(None),
 ):
-    job_id = uuid.uuid4().hex[:10]
-    out_dir = OUTPUTS_DIR / job_id
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    views: Dict[str, Optional[Path]] = {
-        "front": await _save_upload(job_id, "front", front or image),
-        "side": await _save_upload(job_id, "side", side),
-        "back": await _save_upload(job_id, "back", back),
-        "three_quarter": await _save_upload(job_id, "held_out", held_out),
+    job_id = uuid.uuid4().hex
+    overrides = {
+        key: value for key, value in {
+            "height_cm": height_cm, "muscle_mass": muscle_mass, "body_fat": body_fat,
+            "skin_melanin": skin_melanin, "pose": pose,
+        }.items() if value is not None
     }
-    views_clean = {k: v for k, v in views.items() if v is not None}
-
-    explicit_overrides: Dict[str, Any] = {}
-    if height_cm is not None:
-        explicit_overrides["height_cm"] = max(120.0, min(220.0, height_cm))
-    if muscle_mass is not None:
-        explicit_overrides["muscle_mass"] = max(0.0, min(1.0, muscle_mass))
-    if body_fat is not None:
-        explicit_overrides["body_fat"] = max(0.05, min(0.45, body_fat))
-    if skin_melanin is not None:
-        explicit_overrides["skin_melanin"] = max(0.0, min(1.0, skin_melanin))
-    if pose is not None:
-        explicit_overrides["pose"] = PosePreset(pose)
-
-    manifest = create_asset(
-        prompt=prompt,
-        output_dir=out_dir,
-        image_path=views_clean.get("front"),
-        views=views_clean or None,
-        quality=QualityProfile(quality),
-        explicit_overrides=explicit_overrides or None,
-        render_backend=render_backend,
-        mode=mode,
-    )
+    with tempfile.TemporaryDirectory(prefix="img-sculptor-upload-") as directory:
+        views = {}
+        remaining = MAX_UPLOAD_BYTES
+        for name, upload in (("front", front or image), ("side", side), ("back", back), ("three_quarter", held_out)):
+            if upload is not None:
+                views[name], written = await _save_upload(Path(directory), name, upload, remaining)
+                remaining -= written
+        try:
+            manifest = await run_in_threadpool(
+                create_asset, prompt, OUTPUTS_DIR / job_id, views=views, quality=quality,
+                explicit_overrides=overrides, render_backend=render_backend, mode=mode,
+            )
+        except (ValueError, FileNotFoundError) as exc:
+            raise HTTPException(422, detail=str(exc)) from exc
+    response_manifest = manifest.model_dump(mode="json")
+    response_manifest["artifacts"] = {key: str(Path(path).relative_to(OUTPUTS_DIR / job_id)) for key, path in manifest.artifacts.items()}
+    response_manifest["hardware"]["blender_path"] = None
     return {
         "job_id": job_id,
         "glb_url": f"/api/models/{job_id}/model.glb",
-        "manifest": manifest.model_dump(),
+        "manifest": response_manifest,
     }
 
 
 @app.get("/api/models/{job_id}/model.glb")
 def get_glb(job_id: str):
-    if not job_id.isalnum():
-        raise HTTPException(status_code=400, detail="Invalid job_id")
+    if len(job_id) not in (10, 32) or any(c not in "0123456789abcdef" for c in job_id):
+        raise HTTPException(400, detail="Invalid job ID.")
     glb = OUTPUTS_DIR / job_id / "model.glb"
-    if not glb.exists():
-        raise HTTPException(status_code=404, detail="Model not found")
+    if not glb.is_file() or not (glb.parent / "manifest.json").is_file():
+        raise HTTPException(404, detail="Model not found.")
     return FileResponse(glb, media_type="model/gltf-binary", filename=f"{job_id}.glb")
 
 
-@app.get("/", response_class=HTMLResponse)
+@app.get("/")
 def studio_ui():
-    if FRONTEND_FILE.exists():
-        return HTMLResponse(FRONTEND_FILE.read_text(encoding="utf-8"))
-    return HTMLResponse("<h1>img-sculptor API running</h1>")
+    return FileResponse(
+        STUDIO_DIR / "index.html", media_type="text/html",
+        headers={"Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                 "style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' blob:; "
+                 "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"},
+    )

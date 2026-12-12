@@ -5,10 +5,11 @@
       "id": "reference_driven_clothed_human",
       "kind": "3d-generation",
       "license": "MIT",
+      "template_data": "CC0-1.0 MakeHuman hm08 and facial pigment extracts. See resources/anatomy.md.",
       "commercial_use": true,
       "local_only": true,
       "default": true,
-      "description": "Rights-cleared clothed-human 3D contour fitter with garment zones, skinning, FACS morphs, and 4-view synthetic reference generator."
+      "description": "Procedural human template with garment zones, skinning, facial morphs and synthetic reference previews. User input rights are not verified."
     },
     {
       "id": "procedural-mannequin-fallback",
@@ -16,7 +17,7 @@
       "license": "MIT",
       "commercial_use": true,
       "local_only": true,
-      "default": true,
+      "default": false,
       "description": "Explicitly labeled procedural mannequin fallback (skeleton, muscles, skin, eyes, skinned rig, PBR textures). Not a substitute for photorealistic scan/neural fitting."
     },
     {
@@ -26,7 +27,7 @@
       "commercial_use": true,
       "local_only": true,
       "default": true,
-      "description": "Local Pillow/NumPy/SciPy reference image analyzer extracting observed skin tone, silhouette, and proportions."
+      "description": "Local Pillow/NumPy/SciPy analyzer measuring silhouettes and inferring region colors and proportions."
     },
     {
       "id": "blender-cycles-renderer",
@@ -35,7 +36,7 @@
       "commercial_use": true,
       "local_only": true,
       "default": false,
-      "description": "Optional headless Blender 5.x renderer for Cycles Metal photorealistic previews and .blend export."
+      "description": "Optional headless Blender preview renderer using EEVEE where available or Cycles."
     },
     {
       "id": "apple-metal4-metalfx",
@@ -43,7 +44,7 @@
       "license": "MIT (uses Apple macOS Metal 4 & MetalFX frameworks)",
       "commercial_use": true,
       "local_only": true,
-      "default": true,
+      "default": false,
       "description": "Native Apple Silicon Metal 4 device capability probe and MTLFXSpatialScaler GPU upscaler."
     },
     {
@@ -53,7 +54,7 @@
       "commercial_use": true,
       "local_only": true,
       "default": true,
-      "description": "Zero-dependency headless multi-angle software shader renderer for autonomous visual verification."
+      "description": "Local CPU multi-angle preview using texture sampling and procedural lighting."
     }
   ]
 }

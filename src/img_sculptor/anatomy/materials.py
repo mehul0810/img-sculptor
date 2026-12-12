@@ -18,6 +18,7 @@ class SkinTextureSet:
     normal: Image.Image
     roughness: Image.Image
     thickness: Image.Image
+    metallic: Image.Image | None = None
 
 
 _IRIS_RGB = {
@@ -107,8 +108,13 @@ def create_skin_material(genome: AnatomyGenome, textures: SkinTextureSet) -> tri
         name="human_skin_pbr",
         baseColorTexture=textures.albedo,
         normalTexture=textures.normal,
-        metallicFactor=0.0,
-        roughnessFactor=0.48,
+        metallicRoughnessTexture=Image.merge("RGB", (
+            Image.new("L", textures.roughness.size, 255),
+            textures.roughness,
+            textures.metallic or Image.new("L", textures.roughness.size, 0),
+        )),
+        metallicFactor=1.0 if textures.metallic is not None else 0.0,
+        roughnessFactor=1.0,
         doubleSided=False,
     )
 
@@ -122,16 +128,17 @@ def create_eye_material(genome: AnatomyGenome) -> trimesh.visual.material.PBRMat
     r = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) / (size / 2.0)
 
     tex = np.full((size, size, 3), 242, dtype=np.float32)  # sclera
-    tex[..., 0] = 245
-    tex[..., 1] = 240
-    tex[..., 2] = 238
+    # Darken the sclera around the canthi and under the upper eyelid.
+    shade = np.clip(.86 - .29*r**2 - .54*np.maximum(0, (cy-yy)/cy), .40, 1)
+    tex[...] = shade[..., None]*np.array([203, 196, 191])
 
-    iris_mask = r < 0.42
-    pupil_mask = r < 0.16
-    limbus_mask = (r >= 0.37) & (r < 0.43)
+    iris_mask = r < 0.445
+    pupil_mask = r < 0.20
+    limbus_mask = (r >= 0.40) & (r < 0.455)
 
     theta = np.arctan2(yy - cy, xx - cx)
-    fibers = 0.85 + 0.15 * np.sin(theta * 28.0 + r * 12.0)
+    fibers = (.77 + .10*np.sin(theta*37 + r*24) + .08*np.sin(theta*68-r*7)
+              + .075*np.sin(theta*21 + r*14)) * np.clip(1+.33*(yy-cy)/cy, .65, 1.3)
 
     for c in range(3):
         tex[..., c] = np.where(iris_mask, rgb[c] * fibers, tex[..., c])

@@ -2,13 +2,19 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, macos-26]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -17,13 +23,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install Python dependencies
+      - name: Install locked Python and Node dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-      - name: Install Khronos glTF-Validator
+          python -m pip install -r requirements.txt
+          npm ci --prefix tools
+      - name: Build and install wheel
         run: |
-          cd tools && npm ci || npm install
-      - name: Run pytest suite
+          python -m build --wheel
+          python -m pip install --no-deps dist/*.whl
+          python -m pip check
+      - name: Check installed runtime and run regression suite
+        env:
+          IMG_SCULPTOR_DATA_DIR: ${{ runner.temp }}/img-sculptor
+          IMG_SCULPTOR_VALIDATOR_DIR: ${{ github.workspace }}/tools
         run: |
-          pytest -v
+          img-sculptor setup --json
+          python -m pytest -o pythonpath= -q

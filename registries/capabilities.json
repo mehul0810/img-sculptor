@@ -3,19 +3,20 @@
   "capabilities": {
     "hardware_inspection": {
       "status": "verified",
-      "description": "Detects OS, CPU architecture, unified/system memory, Python runtime, Apple Metal/MPS, CUDA, and Blender binary."
+      "description": "Probes host details, native Metal helper, NVIDIA devices via nvidia-smi, and Blender. Detection does not qualify CUDA generation."
     },
     "prompt_to_anatomy": {
       "status": "verified",
-      "description": "Parses natural-language human descriptions into a typed AnatomyGenome (proportions, musculature, facial landmarks, dermal pigmentation)."
+      "description": "Maps a limited vocabulary and explicit measurements to an AnatomyGenome."
     },
     "image_to_anatomy": {
       "status": "verified",
-      "description": "Analyzes local reference images to extract observed skin tone, aspect/proportion cues, and lighting while separating observed vs. inferred traits."
+      "description": "Estimates limited appearance and outline cues from local images and records inference limitations."
     },
     "reference_driven_clothed_human": {
       "status": "verified",
-      "description": "Reference-driven clothed-human mesh & PBR texture generator with row-by-row multi-view silhouette contour fitting, garment zones, and no-image 4-view reference synthesis."
+      "description": "Fits the outdoor clothing template using front, side and rear outlines with common deformation for the face, garments, eyes and rig. Bounded eye, lip and nose adjustments use available front and side cues. An anatomical template supplies unobserved details. Garment relaxation uses rest-pose proxy contact.",
+      "kind": "procedural_template"
     },
     "layered_human_anatomy": {
       "status": "verified",
@@ -24,7 +25,7 @@
     },
     "multiview_silhouette_fitting": {
       "status": "verified",
-      "description": "Extracts foreground silhouettes from front/side/back references, fits anthropometric proportions, and evaluates Mask IoU including held-out three-quarter views."
+      "description": "Fits labeled front, side and rear masks. Scores held-out three-quarter masks independently of fitting."
     },
     "skinned_glb_export": {
       "status": "verified",
@@ -32,7 +33,7 @@
     },
     "pbr_skin_materials": {
       "status": "verified",
-      "description": "Synthesizes procedural PBR skin maps (albedo with melanin/hemoglobin/pores, micro-normal, roughness, subsurface thickness) and eye iris/sclera textures."
+      "description": "Combines a recolored facial pigment template with procedural PBR skin maps (albedo with melanin/hemoglobin/pores, micro-normal, roughness, subsurface thickness) and eye iris/sclera textures."
     },
     "rig_and_pose": {
       "status": "verified",
@@ -40,23 +41,23 @@
     },
     "multi_angle_render": {
       "status": "verified",
-      "description": "Renders multi-angle preview images with Apple Silicon MetalFX (MTLFXSpatialScaler) GPU upscaling when available and deterministic software PBR fallback."
+      "description": "In-process CPU renderer with texture filtering, metallic and roughness channels, normal maps, depth shading and separate eyes. Higher profiles include a portrait."
     },
     "metal4_metalfx_acceleration": {
       "status": "verified",
-      "description": "Native Swift/Metal bridge querying Metal 4 GPU family, unified memory, and executing MetalFX spatial upscaling on Apple Silicon."
+      "description": "Optional native diagnostic helper. Default asset generation uses the CPU and skips external hardware probes."
     },
     "closed_loop_evaluation": {
       "status": "verified",
-      "description": "Evaluates watertightness, normal consistency, anatomical proportions, UV/material presence, and assigns evidence-backed qualification level (L0-L5)."
+      "description": "Replays saved outline masks and checks embedded materials and skinning on exported assets. L2 requires the opt-in Khronos check."
     },
     "glb_obj_export": {
       "status": "verified",
       "description": "Exports self-contained asset packages with GLB (glTF 2.0), OBJ, metadata, provenance, and evaluation reports."
     },
     "neural_3d_reconstruction": {
-      "status": "pluggable",
-      "description": "Optional adapter slot for external neural reconstruction models (e.g. SMPL-X, FLAME, Hunyuan3D) when weights are installed locally."
+      "status": "planned",
+      "description": "No neural reconstruction backend or independent likeness benchmark is installed."
     }
   }
 }

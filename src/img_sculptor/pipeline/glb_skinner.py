@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import struct
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -239,8 +240,179 @@ def _compute_segment_skin_weights(
     return top4_idx, weights
 
 
+def _compute_region_skin_weights(
+    vertices: np.ndarray,
+    bones: List[Dict[str, Any]],
+    bindings: list,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Bind known surface regions without classifying a hand by its height.
+
+    Each binding identifies a contiguous portion of the exported POSITION
+    accessor. The input is generated alongside the mesh, so an incomplete or
+    invalid table is an error rather than a reason to silently change binding.
+    """
+    regions = {"arm_L", "arm_R", "leg_L", "leg_R", "torso", "head", "pelvis"}
+    names = {bone["name"]: index for index, bone in enumerate(bones)}
+    positions = {bone["name"]: np.asarray(bone["position"], dtype=np.float64) for bone in bones}
+    joints = np.zeros((len(vertices), 4), dtype=np.uint16)
+    weights = np.zeros((len(vertices), 4), dtype=np.float32)
+    start = 0
+    if not isinstance(bindings, list) or not bindings:
+        raise ValueError("Surface bindings must cover every skin vertex.")
+    for item in bindings:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise ValueError("Invalid surface binding entry.")
+        end, region = item
+        if type(end) is not int or not start < end <= len(vertices) or not isinstance(region, str) or region not in regions:
+            raise ValueError("Invalid surface binding range or region.")
+        points = np.asarray(vertices[start:end], dtype=np.float64)
+        if region == "head":
+            joints[start:end, 0] = names["head"]
+            weights[start:end, 0] = 1
+        elif region.startswith(("arm_", "leg_")):
+            side = region[-1]
+            if region.startswith("arm_"):
+                chain = [f"shoulder_{side}", f"elbow_{side}", f"wrist_{side}"]
+                anchor = f"clavicle_{side}"
+            else:
+                chain = [f"hip_{side}", f"knee_{side}", f"ankle_{side}"]
+                anchor = "pelvis"
+            # Find the nearest segment and interpolate between its joints.
+            # Beyond the end of the limb, clamping attaches hands and feet to
+            # the terminal joint. Only the proximal end blends into the torso.
+            projected, distances = [], []
+            for a, b in zip(chain[:-1], chain[1:]):
+                first, last = positions[a], positions[b]
+                segment = last - first
+                length2 = float(np.dot(segment, segment))
+                if length2 < 1e-12:
+                    raise ValueError("A limb segment has coincident joints.")
+                t = np.clip((points - first) @ segment / length2, 0, 1)
+                delta = points - (first + t[:, None] * segment)
+                projected.append(t)
+                distances.append(np.einsum("ij,ij->i", delta, delta))
+            segment_id = np.argmin(np.stack(distances, axis=1), axis=1)
+            t = np.where(segment_id == 0, projected[0], projected[1])
+            primary = np.where(segment_id == 0, names[chain[0]], names[chain[1]])
+            secondary = np.where(segment_id == 0, names[chain[1]], names[chain[2]])
+            if region.startswith("leg_"):
+                # Fade out the pelvic attachment down the upper thigh. This
+                # keeps the shared crotch ring attached in the walk cycle.
+                thigh = positions[chain[0]][1] - positions[chain[1]][1]
+                alpha = np.clip((positions[chain[0]][1]-points[:, 1]) / max(thigh, 1e-6), 0, 1)
+                anchor_weight = np.clip((.49-alpha)/.28, 0, 1)
+            else:
+                anchor_weight = np.where(segment_id == 0, .3 * np.clip(1 - t / .2, 0, 1), 0)
+            # Bend around each joint rather than warping the entire bone.
+            t = np.clip((t-.72)/.28, 0, 1)
+            t = t*t*(3-2*t)
+            joints[start:end, 0] = primary
+            joints[start:end, 1] = secondary
+            joints[start:end, 2] = names[anchor]
+            weights[start:end, 0] = (1 - t) * (1 - anchor_weight)
+            weights[start:end, 1] = t * (1 - anchor_weight)
+            weights[start:end, 2] = anchor_weight
+        else:
+            allowed = (["pelvis", "spine_lumbar"] if region == "pelvis" else
+                       ["pelvis", "spine_lumbar", "spine_thoracic", "neck", "clavicle_L", "clavicle_R"])
+            dist = []
+            for name in allowed:
+                bone = bones[names[name]]
+                first = positions[bone["parent"]] if bone["parent"] else positions[name]
+                dist.append(_point_to_segment_dist2(points, first, positions[name]) + 1e-6)
+            distances = np.stack(dist, axis=1)
+            choice = np.argsort(distances, axis=1)[:, :4]
+            chosen = np.take_along_axis(distances, choice, axis=1)
+            count = choice.shape[1]
+            joints[start:end, :count] = np.asarray([names[name] for name in allowed])[choice]
+            inv = 1.0 / chosen ** 1.6
+            weights[start:end, :count] = inv / np.sum(inv, axis=1, keepdims=True)
+        start = end
+    if start != len(vertices):
+        raise ValueError("Surface bindings must cover every skin vertex.")
+    # glTF requires unused joint slots to be zero.
+    joints[weights == 0] = 0
+    return joints, weights
+
+
+def _hm08_expression_deltas(vertices: np.ndarray, rig_data: Dict[str, Any]) -> Dict[str, np.ndarray]:
+    """Produce local template-space expression offsets for the modeled head.
+
+    The ordered face vertices match the shipped MakeHuman-derived template.
+    Coordinates are sampled before facial fitting, so the selection follows
+    the same features when the face is resized or fitted to a reference.
+    These are simple expression controls, not a validated FACS rig.
+    """
+    from img_sculptor.anatomy.head import _template, lash_paths
+
+    topology = rig_data["head_topology"]
+    key = {"hm08_base": "base", "hm08_smooth": "smooth"}.get(topology)
+    if key is None:
+        raise ValueError("Unsupported head topology")
+    start = 0
+    first = last = None
+    for end, region in rig_data.get("surface_bindings", []):
+        if region == "head":
+            first, last = start, end
+            break
+        start = end
+    source = _template()[key][:, :3].astype(np.float64)
+    count = len(source)
+    lash_points = np.repeat(lash_paths().reshape(-1, 3), 4, axis=0) if key == "smooth" else []
+    lash_count = len(lash_points)
+    if first is None or first + count + lash_count > last or last > len(vertices):
+        raise ValueError("Head binding does not contain the expected topology")
+    # Estimate axis scales from the mapped vertices. Existing image fitting
+    # applies a smooth local warp, so global least squares is a conservative
+    # size estimate and preserves the established direction in each axis.
+    mapped = np.asarray(vertices[first:first+count], dtype=np.float64)
+    centered = source - source.mean(axis=0)
+    denominator = np.sum(centered*centered, axis=0)
+    scale = np.sum(centered*(mapped-mapped.mean(axis=0)), axis=0) / denominator
+    if np.any(~np.isfinite(scale)) or np.any(scale <= 0):
+        raise ValueError("Invalid fitted head scale")
+
+    def compute(points):
+        x, y, z = points.T
+        ax = np.abs(x)
+        front = np.clip((z-1.08)/.22, 0, 1)
+        eye = np.exp(-((ax-.308)/.157)**4) * front
+        upper = np.exp(-((y-7.327)/.062)**2)
+        lower = np.exp(-((y-7.238)/.048)**2)
+        blink = np.zeros_like(points)
+        blink[:, 1] = eye*(-.095*upper+.042*lower)
+        blink[:, 2] = eye*.014*(upper+lower)
+        mouth = np.exp(-((ax/.36)**4))*np.exp(-((y-6.61)/.31)**4)*front
+        jaw = np.zeros_like(points)
+        jaw[:, 1] = -.035 * mouth * np.clip((6.64-y)/.13, 0, 1)
+        jaw[:, 2] = -.008 * mouth * np.clip((6.64-y)/.13, 0, 1)
+        corner = np.exp(-((ax-.18)/.115)**2 - ((y-6.635)/.09)**2)*front
+        smile = np.zeros_like(points)
+        smile[:, 1] = .022*corner
+        smile[:, 0] = np.sign(x)*.012*corner
+        brow_weight = np.exp(-((ax-.30)/.18)**4 - ((y-7.45)/.075)**2)*front
+        brow = np.zeros_like(points)
+        brow[:, 1] = -.038*brow_weight
+        brow[:, 0] = -np.sign(x)*.025*brow_weight
+        return {"blink": blink, "jaw_open": jaw, "smile": smile, "brow_furrow": brow}
+
+    local = compute(source)
+    if lash_count:
+        lash = compute(lash_points)
+    result = {}
+    for name, delta in local.items():
+        data = np.zeros_like(vertices, dtype=np.float32)
+        data[first:first+count] = delta * scale
+        if lash_count:
+            data[first+count:first+count+lash_count] = lash[name] * scale
+        result[name] = data
+    return result
+
+
 def _build_facs_morph_deltas(vertices: np.ndarray, rig_data: Dict[str, Any]) -> Dict[str, np.ndarray]:
-    """Generate core FACS facial expression POSITION deltas (blink, jaw_open, smile, brow_furrow)."""
+    """Generate approximate expression POSITION deltas for the chosen head."""
+    if rig_data.get("head_topology"):
+        return _hm08_expression_deltas(vertices, rig_data)
     pos_map = {b["name"]: np.array(b["position"], dtype=np.float32) for b in rig_data["bones"]}
     y_eye = float(pos_map["head"][1])
     y_neck = float(pos_map["neck"][1])
@@ -353,11 +525,15 @@ def attach_skin_and_animation_to_glb(glb_path: Path, rig_data: Dict[str, Any]) -
 
     # 3. Skin weights + FACS morph targets on skin_mesh
     mesh = gltf_json["meshes"][skin_mesh_idx]
+    bindings = rig_data.get("surface_bindings")
+    if bindings is not None and len(mesh["primitives"]) != 1:
+        raise ValueError("Surface bindings require one ordered skin primitive.")
     morph_names: List[str] = []
     for prim in mesh["primitives"]:
         pos_acc = prim["attributes"]["POSITION"]
         verts = _read_accessor(gltf_json, bin_buf, pos_acc)
-        joints, weights = _compute_segment_skin_weights(verts, bones)
+        joints, weights = (_compute_region_skin_weights(verts, bones, bindings)
+                           if bindings is not None else _compute_segment_skin_weights(verts, bones))
 
         j_bv = _append_bin(gltf_json, bin_buf, joints.tobytes(), target=34962)
         j_acc = len(gltf_json["accessors"])
@@ -417,7 +593,7 @@ def attach_skin_and_animation_to_glb(glb_path: Path, rig_data: Dict[str, Any]) -
 
     if morph_names:
         mesh["weights"] = [0.0] * len(morph_names)
-        mesh["extras"] = {"targetNames": morph_names}
+        mesh.setdefault("extras", {})["targetNames"] = morph_names
 
     # Bind eyes rigidly to head bone
     head_bone_idx = next(i for i, b in enumerate(bones) if b["name"] == "head")
@@ -584,22 +760,33 @@ def validate_glb_with_khronos(glb_path: Path) -> Optional[Dict[str, Any]]:
     import shutil
     import subprocess
 
-    root_dir = Path(__file__).resolve().parents[3]
-    script = root_dir / "tools" / "validate_glb.mjs"
-    mod_dir = root_dir / "tools" / "node_modules" / "gltf-validator"
+    package = Path(__file__).resolve().parents[1]
+    script = package / "resources" / "validate_glb.mjs"
+    configured = os.environ.get("IMG_SCULPTOR_VALIDATOR_DIR")
+    if not configured:
+        return None  # External conformance is opt-in, including in CI.
+    tool_dir = Path(configured).expanduser().resolve()
     node_bin = shutil.which("node")
-    if not (node_bin and script.exists() and mod_dir.exists()):
-        return None
+    available = node_bin and (tool_dir / "node_modules" / "gltf-validator").is_dir()
+    if not available:
+        return {"execution_error": "Configured Khronos validator is unavailable."}
     try:
         proc = subprocess.run(
-            [node_bin, str(script), str(glb_path)],
+            [node_bin, str(script), str(glb_path), str(tool_dir)],
             capture_output=True,
             text=True,
             timeout=20,
         )
-        return json.loads(proc.stdout)
-    except Exception:
-        return None
+        result = json.loads(proc.stdout)
+        if proc.returncode not in (0, 2) or not isinstance(result, dict):
+            raise ValueError("Unexpected validator result.")
+        if not isinstance(result.get("valid"), bool) or type(result.get("numErrors")) is not int:
+            raise ValueError("Malformed validator result.")
+        if proc.returncode != (0 if result["valid"] and result["numErrors"] == 0 else 2):
+            raise ValueError("Validator exit code disagrees with its report.")
+        return result
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return {"execution_error": f"Khronos validator failed: {type(exc).__name__}."}
 
 
 def verify_skinned_glb(glb_path: Path) -> Dict[str, Any]:

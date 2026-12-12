@@ -6,17 +6,68 @@ from pathlib import Path
 from typing import Optional
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
+from scipy import ndimage
 
 from img_sculptor.core.provenance import validate_image_file
 from img_sculptor.core.schemas import AnatomyGenome, ReferenceAnalysis
+
+
+def _subject_mask(rgba: np.ndarray, has_transparency: bool) -> np.ndarray | None:
+    """Find a dominant upright subject against a mostly uniform border.
+
+    This is deliberately conservative. Complex backgrounds, cropped subjects and
+    low-resolution silhouettes do not provide reliable anatomical regions.
+    """
+    height, width = rgba.shape[:2]
+    if min(height, width) < 80:
+        return None
+    rgb = rgba[..., :3].astype(np.float32)
+    alpha = rgba[..., 3]
+    if has_transparency:
+        mask = alpha >= 128
+    else:
+        border = np.concatenate((rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]))
+        background = np.median(border, axis=0)
+        border_dist = np.linalg.norm(border - background, axis=1)
+        if np.percentile(border_dist, 90) > 25:
+            return None
+        mask = np.linalg.norm(rgb - background, axis=2) > max(18, np.percentile(border_dist, 95) + 10)
+    labels, count = ndimage.label(mask)
+    if not count:
+        return None
+    sizes = np.bincount(labels.ravel())
+    sizes[0] = 0
+    mask = labels == int(np.argmax(sizes))
+    ys, xs = np.nonzero(mask)
+    if len(ys) < 100 or not (0.02 < mask.mean() < 0.8):
+        return None
+    bh, bw = np.ptp(ys) + 1, np.ptp(xs) + 1
+    if bh < height * .45 or bh < bw * 1.2 or ys.min() == 0 or ys.max() == height - 1:
+        return None
+    return mask
+
+
+def _region_pixels(rgb: np.ndarray, mask: np.ndarray, y_range: tuple[float, float],
+                   x_range: tuple[float, float]) -> np.ndarray:
+    ys, xs = np.nonzero(mask)
+    y0, x0 = int(ys.min()), int(xs.min())
+    bh, bw = int(ys.max() - y0 + 1), int(xs.max() - x0 + 1)
+    top, bottom = y0 + int(y_range[0] * bh), y0 + max(1, int(y_range[1] * bh))
+    left, right = x0 + int(x_range[0] * bw), x0 + max(1, int(x_range[1] * bw))
+    area = mask[top:bottom, left:right]
+    pixels = rgb[top:bottom, left:right][area]
+    # Reject regions with too little foreground to support a meaningful sample.
+    if len(pixels) < 12 or len(pixels) < area.size * .20:
+        return np.empty((0, 3), dtype=np.float32)
+    return pixels
 
 
 def analyze_reference_image(
     image_path: Optional[str | Path],
     genome: AnatomyGenome,
 ) -> tuple[ReferenceAnalysis, AnatomyGenome]:
-    """Analyze a reference image locally and update genome with observed cues."""
+    """Analyze a front reference locally using guarded subject-relative regions."""
     if image_path is None:
         return ReferenceAnalysis(
             has_reference_image=False,
@@ -31,52 +82,70 @@ def analyze_reference_image(
 
     valid_path = validate_image_file(image_path)
     with Image.open(valid_path) as img:
-        rgb = img.convert("RGB")
-        w, h = rgb.size
-        arr = np.asarray(rgb, dtype=np.float32)
+        img = ImageOps.exif_transpose(img)
+        w, h = img.size
+        img.thumbnail((512, 512))
+        rgba = np.asarray(img.convert("RGBA"))
+        has_transparency = bool(np.any(rgba[..., 3] < 128))
+    rgb = rgba[..., :3].astype(np.float32)
+    mask = _subject_mask(rgba, has_transparency)
+    skin_sample = None
+    palette: dict[str, list[int]] = {}
+    if mask is not None:
+        # Regions assume an upright full-body front view. Their semantic labels
+        # are inferred, since the mask alone cannot recognize a face or garment.
+        regions = {
+            "hair_rgb": ((.006, .032), (.35, .65)),
+            "jacket_rgb": ((.20, .38), (.30, .70)),
+            "trouser_rgb": ((.53, .82), (.20, .80)),
+            "boot_rgb": ((.94, .99), (.20, .80)),
+        }
+        for name, (yrange, xrange) in regions.items():
+            pixels = _region_pixels(rgb, mask, yrange, xrange)
+            if len(pixels):
+                # At the hairline a few forehead pixels can dominate a light
+                # background. Use the darker quartile for this region only.
+                estimate = np.percentile(pixels, 25 if name == "hair_rgb" else 50, axis=0)
+                palette[name] = np.rint(estimate).astype(int).tolist()
 
-    # Sample central portrait/subject region for skin-tone observation
-    y0, y1 = int(h * 0.15), int(h * 0.65)
-    x0, x1 = int(w * 0.30), int(w * 0.70)
-    patch = arr[y0:y1, x0:x1]
-
-    # Simple skin-chromaticity mask (R > G > B, non-extreme luminance)
-    r, g_ch, b = patch[..., 0], patch[..., 1], patch[..., 2]
-    skin_mask = (r > 60) & (r > g_ch) & (g_ch > b) & ((r - b) > 12)
-    if np.any(skin_mask):
-        sample_rgb = patch[skin_mask].mean(axis=0)
-        skin_sampled = True
-    else:
-        sample_rgb = patch.mean(axis=(0, 1))
-        skin_sampled = False
-
-    luminance = float(0.299 * sample_rgb[0] + 0.587 * sample_rgb[1] + 0.114 * sample_rgb[2])
-    estimated_melanin = float(np.clip(1.0 - (luminance - 45.0) / 185.0, 0.05, 0.95))
-    warmth = float(np.clip((sample_rgb[0] - sample_rgb[2]) / 80.0, 0.1, 0.95))
+        face = _region_pixels(rgb, mask, (.045, .12), (.37, .63))
+        if len(face):
+            r, g, b = face.T
+            plausible = (r > 60) & (r > g) & (g > b) & ((r - b) > 12)
+            if plausible.sum() >= max(12, int(len(face) * .3)):
+                skin_sample = np.median(face[plausible], axis=0)
 
     updated = genome.model_copy()
-    if skin_sampled:
-        updated.skin_melanin = round(estimated_melanin, 3)
-        updated.skin_undertone_warmth = round(warmth, 3)
+    if skin_sample is not None:
+        luminance = float(np.dot(skin_sample, [0.299, 0.587, 0.114]))
+        updated.skin_melanin = round(float(np.clip(1.0 - (luminance - 45.0) / 185.0, 0.05, 0.95)), 3)
+        updated.skin_undertone_warmth = round(float(np.clip((skin_sample[0] - skin_sample[2]) / 80.0, 0.1, 0.95)), 3)
 
-    analysis = ReferenceAnalysis(
+    limitations = [
+        "Single-view 2D image cannot directly observe rear anatomy or absolute metric scale.",
+        "Hidden regions (back, occluded limbs) are reconstructed using anatomical priors.",
+        "Color samples assume an upright full-body front view and can be affected by lighting, occlusion and background segmentation. Region identities and skin properties are inferred.",
+    ]
+    if mask is None:
+        limitations.append("A sufficiently isolated full-body foreground was not detected; color priors were retained.")
+
+    return ReferenceAnalysis(
         has_reference_image=True,
         image_path=str(valid_path),
         image_resolution=[w, h],
         observed={
             "aspect_ratio": round(w / max(1, h), 3),
-            "mean_luminance": round(float(arr.mean()), 2),
-            "skin_sample_found": skin_sampled,
-            "sampled_skin_rgb": [round(float(c), 1) for c in sample_rgb],
+            "mean_luminance": round(float(rgb.mean()), 2),
+            # Report a measurement, keeping the interpretation below.
+            "upper_region_sample_rgb": [round(float(c), 1) for c in skin_sample] if skin_sample is not None else None,
         },
         inferred={
+            "skin_sample_found": skin_sample is not None,
+            "sampled_skin_rgb": [round(float(c), 1) for c in skin_sample] if skin_sample is not None else None,
             "estimated_skin_melanin": updated.skin_melanin,
             "estimated_skin_undertone_warmth": updated.skin_undertone_warmth,
+            "clothing_palette": palette,
             "full_body_depth_and_rear_anatomy": "Inferred from anthropometric priors",
         },
-        limitations=[
-            "Single-view 2D image cannot directly observe rear anatomy or absolute metric scale.",
-            "Hidden regions (back, occluded limbs) are reconstructed using anatomical priors.",
-        ],
-    )
-    return analysis, updated
+        limitations=limitations,
+    ), updated

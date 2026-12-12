@@ -35,6 +35,11 @@ def export_asset_package(
     textures.normal.save(normal_path)
     textures.roughness.save(rough_path)
     textures.thickness.save(thick_path)
+    material_maps = {}
+    if textures.metallic is not None:
+        metal_path = tex_dir / "surface_metallic.png"
+        textures.metallic.save(metal_path)
+        material_maps["surface_metallic"] = str(metal_path)
 
     # Assemble multi-layer glTF 2.0 Scene
     scene = trimesh.Scene()
@@ -60,6 +65,7 @@ def export_asset_package(
     rig_path.write_text(json.dumps(rig_data, indent=2), encoding="utf-8")
 
     return {
+        **material_maps,
         "glb": str(glb_path),
         "skin_obj": str(skin_obj),
         "skeleton_obj": str(skel_obj),

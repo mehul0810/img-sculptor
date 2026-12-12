@@ -221,7 +221,10 @@ func upscaleImage(inputPath: String, outputPath: String, outWidth: Int, outHeigh
 
     scaler.encode(commandBuffer: cmdBuf)
 
-    if let blit = cmdBuf.makeBlitCommandEncoder() {
+    guard let blit = cmdBuf.makeBlitCommandEncoder() else {
+        throw NSError(domain: "img_sculptor.metal", code: 13, userInfo: [NSLocalizedDescriptionKey: "Failed to create readback encoder"])
+    }
+    do {
         blit.copy(
             from: outTex,
             sourceSlice: 0,
@@ -238,6 +241,9 @@ func upscaleImage(inputPath: String, outputPath: String, outWidth: Int, outHeigh
 
     cmdBuf.commit()
     cmdBuf.waitUntilCompleted()
+    guard cmdBuf.status == .completed else {
+        throw cmdBuf.error ?? NSError(domain: "img_sculptor.metal", code: 14, userInfo: [NSLocalizedDescriptionKey: "MetalFX command failed"])
+    }
 
     let outBytesPerRow = outWidth * bytesPerPixel
     var rawOut = [UInt8](repeating: 0, count: outHeight * outBytesPerRow)

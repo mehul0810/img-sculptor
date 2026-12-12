@@ -8,9 +8,8 @@ import shutil
 import sys
 from pathlib import Path
 
-from img_sculptor.core.hardware import inspect_hardware
+from img_sculptor.core.hardware import inspect_hardware, readiness_checks
 from img_sculptor.core.schemas import QualityProfile
-from img_sculptor.pipeline.harness import create_asset, refine_asset, validate_asset
 
 
 def _print_output(data: dict, as_json: bool) -> None:
@@ -45,16 +44,20 @@ def main(argv: list[str] | None = None) -> int:
     p_create.add_argument("--back", default=None, help="Optional back reference image path")
     p_create.add_argument("--held-out", default=None, help="Optional held-out three-quarter reference image for IoU")
     p_create.add_argument(
+        "--reference-origin", choices=["user_supplied", "prompt_generated_external"],
+        default="user_supplied", help="Mark references synthesized by the calling agent as generated evidence",
+    )
+    p_create.add_argument(
         "--render-backend",
         choices=["auto", "software", "blender"],
         default="auto",
-        help="Preview renderer backend (auto/software/blender; works without Blender)",
+        help="auto and software render in process. Only blender requests an external renderer.",
     )
     p_create.add_argument(
         "--mode",
         choices=["auto", "clothed", "mannequin"],
         default="auto",
-        help="Generator backend (auto/clothed=reference-driven clothed human; mannequin=explicit fallback)",
+        help="Auto and clothed use the outdoor jacket, trousers and boots template. Mannequin selects the basic anatomical model.",
     )
     p_create.add_argument(
         "--quality",
@@ -90,14 +93,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command in ("doctor", "setup"):
-        hw = inspect_hardware()
+        hw = inspect_hardware(probe_tools=args.command == "doctor")
         data = hw.model_dump()
         if args.command == "setup":
-            data["status"] = "ready"
+            checks = readiness_checks()
+            data["status"] = "ready" if all(checks.values()) else "not_ready"
+            data["checks"] = checks
         _print_output(data, args.json)
-        return 0
+        return 0 if args.command == "doctor" or data["status"] == "ready" else 1
 
     if args.command == "create":
+        from img_sculptor.pipeline.harness import create_asset
+
         q = QualityProfile(args.quality) if args.quality else None
         views = {
             k: v for k, v in {
@@ -115,6 +122,7 @@ def main(argv: list[str] | None = None) -> int:
             quality=q,
             render_backend=args.render_backend,
             mode=args.mode,
+            reference_origin=args.reference_origin,
         )
         if args.json:
             print(manifest.model_dump_json(indent=2))
@@ -126,6 +134,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "validate":
+        from img_sculptor.pipeline.harness import validate_asset
+
         report = validate_asset(args.package_dir)
         if args.json:
             print(report.model_dump_json(indent=2))
@@ -136,12 +146,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if not report.failed_gates else 2
 
     if args.command == "refine":
+        from img_sculptor.pipeline.harness import refine_asset
+
         manifest = refine_asset(args.package_dir)
         if args.json:
             print(manifest.model_dump_json(indent=2))
         else:
-            print(f"Refined Asset ID: {manifest.asset_id} -> {manifest.quality_report.qualification_level.value}")
-        return 0
+            print(f"Refinement: {manifest.refinement_status}. Asset {manifest.asset_id} ({manifest.quality_report.qualification_level.value}).")
+        return 2 if manifest.quality_report.failed_gates else 0
 
     if args.command == "export":
         pkg = Path(args.package_dir).expanduser().resolve()
@@ -156,7 +168,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "serve":
         import uvicorn
-        uvicorn.run("img_sculptor.api.server:app", host=args.host, port=args.port, reload=False)
+        if args.host not in ("127.0.0.1", "localhost"):
+            p_srv.error("Studio only supports 127.0.0.1 and localhost.")
+        uvicorn.run("img_sculptor.api.server:app", host=args.host, port=args.port,
+                    workers=1, proxy_headers=False)
         return 0
 
     return 1

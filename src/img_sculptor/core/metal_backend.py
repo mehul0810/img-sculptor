@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import platform
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from img_sculptor.core.config import data_directory
 
-ROOT_DIR = Path(__file__).resolve().parents[3]
-SWIFT_SRC = ROOT_DIR / "native" / "img_sculptor_metal.swift"
-METAL_BIN = ROOT_DIR / "native" / "bin" / "img-sculptor-metal"
+
+SWIFT_SRC = Path(__file__).resolve().parents[1] / "resources" / "img_sculptor_metal.swift"
 
 
 @dataclass(frozen=True)
@@ -44,35 +47,46 @@ def ensure_metal_binary() -> Optional[Path]:
     """Return path to compiled Metal 4/MetalFX helper, compiling on-demand on macOS if needed."""
     if platform.system() != "Darwin" or platform.machine().lower() not in ("arm64", "aarch64"):
         return None
-    if METAL_BIN.exists():
-        return METAL_BIN
     if not SWIFT_SRC.exists() or shutil.which("xcrun") is None:
         return None
     try:
-        METAL_BIN.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            [
-                "xcrun",
-                "swiftc",
-                "-O",
-                "-framework", "Metal",
-                "-framework", "MetalFX",
-                "-framework", "CoreGraphics",
-                "-framework", "ImageIO",
-                "-framework", "UniformTypeIdentifiers",
-                "-framework", "Vision",
-                str(SWIFT_SRC),
-                "-o",
-                str(METAL_BIN),
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        return METAL_BIN
-    except Exception:
+        source_hash = hashlib.sha256(SWIFT_SRC.read_bytes()).hexdigest()[:16]
+        cache = data_directory() / "native"
+        cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+        binary = cache / f"img-sculptor-metal-{source_hash}"
+        if binary.is_file():
+            return binary
+        with tempfile.TemporaryDirectory(dir=cache) as directory:
+            candidate = Path(directory) / "img-sculptor-metal"
+            _compile_metal(candidate)
+            os.replace(candidate, binary)
+        return binary
+    except (OSError, subprocess.SubprocessError):
         return None
+
+
+def _compile_metal(candidate: Path) -> None:
+    subprocess.run(
+        [
+            "xcrun",
+            "swiftc",
+            "-O",
+            "-module-cache-path", str(candidate.parent / "module-cache"),
+            "-framework", "Metal",
+            "-framework", "MetalFX",
+            "-framework", "CoreGraphics",
+            "-framework", "ImageIO",
+            "-framework", "UniformTypeIdentifiers",
+            "-framework", "Vision",
+            str(SWIFT_SRC),
+            "-o",
+            str(candidate),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
 
 
 def query_metal_capabilities() -> MetalCapabilities:

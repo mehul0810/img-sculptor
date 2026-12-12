@@ -7,8 +7,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from PIL import Image, UnidentifiedImageError
+
+from img_sculptor import __version__
+
 ALLOWED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff"}
 MAX_IMAGE_BYTES = 50 * 1024 * 1024  # 50 MB
+MAX_IMAGE_PIXELS = 16_000_000
+IMAGE_FORMATS = {"PNG", "JPEG", "WEBP", "BMP", "TIFF"}
 
 
 def safe_resolve_path(user_path: str | Path, base_dir: Optional[Path] = None) -> Path:
@@ -33,6 +39,15 @@ def validate_image_file(image_path: str | Path) -> Path:
     size = p.stat().st_size
     if size == 0 or size > MAX_IMAGE_BYTES:
         raise ValueError(f"Reference image size {size} bytes is outside valid range (1..{MAX_IMAGE_BYTES}).")
+    try:
+        with Image.open(p) as img:
+            if img.format not in IMAGE_FORMATS:
+                raise ValueError("Unsupported reference image format.")
+            if min(img.size) < 8 or img.width * img.height > MAX_IMAGE_PIXELS:
+                raise ValueError("Reference images must be at least 8 pixels per side and at most 16 megapixels.")
+            img.verify()
+    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, SyntaxError) as exc:
+        raise ValueError("Invalid reference image.") from exc
     return p
 
 
@@ -53,7 +68,7 @@ def build_provenance(
     """Build complete asset provenance record for commercial & audit traceability."""
     return {
         "engine": "img-sculptor",
-        "engine_version": "0.1.0",
+        "engine_version": __version__,
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "prompt": prompt,
         "quality_profile": quality,
@@ -64,5 +79,5 @@ def build_provenance(
             "processed_locally": True,
         },
         "providers_used": providers_used,
-        "license": "MIT (generated output unrestricted for commercial use)",
+        "input_rights": "not_verified",
     }
