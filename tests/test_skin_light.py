@@ -193,3 +193,62 @@ def test_skin_occlusion_shades_local_recesses_only():
     depth[38:43, 38:43] += .08
     assert not np.any(_skin_occlusion(depth, visible, skin, 1000))
     assert not np.any(_skin_occlusion(depth, visible, ~visible, 1000))
+
+
+def test_profile_preserves_energy_and_separates_scattering_distances():
+    from img_sculptor.pipeline.raster import _diffuse_skin, _SKIN_PROFILE
+
+    np.testing.assert_allclose(np.sum([w for _, w in _SKIN_PROFILE], axis=0), 1.)
+    # A white pin-light has a broader red halo and a tighter blue core.
+    for scale in (1800., 4500.):
+        image = np.zeros((161, 161, 3))
+        image[80, 80] = 1.
+        depth = np.ones(image.shape[:2])
+        _diffuse_skin(image, depth > 0, depth, scale, 1., linear=True)
+        np.testing.assert_allclose(image.sum(axis=(0, 1)), 1., atol=1e-6)
+        assert image.min() >= -1e-8 and image.max() <= 1
+        y, x = np.indices(depth.shape)
+        distance = ((x-80)**2 + (y-80)**2)**.5 / scale
+        halo = image[distance >= .001].sum(axis=0)
+        assert halo[0] > halo[1] > halo[2] >= 0
+        assert image[80,80,0] < image[80,80,1] < image[80,80,2]
+
+
+def test_diffusion_cannot_skip_over_a_narrow_eye_or_depth_break():
+    from img_sculptor.pipeline.raster import _diffuse_skin
+
+    for axis in (0, 1):
+        for boundary in ("gap", "depth"):
+            image = np.zeros((32, 40, 3), np.float32)
+            mask = np.ones(image.shape[:2], dtype=bool)
+            depth = np.ones(mask.shape)
+            coordinate = np.indices(mask.shape)[axis]
+            image[coordinate < 12] = 1.
+            if boundary == "gap":
+                mask[coordinate == 12] = False
+            else:
+                depth[coordinate >= 12] += .025
+            original = image.copy()
+            _diffuse_skin(image, mask, depth, 12000., 1., linear=True)
+            np.testing.assert_array_equal(image, original)
+
+
+def test_mouth_closeup_reaches_supersampled_camera_and_rejects_unknown_focus():
+    import pytest
+    mesh = trimesh.creation.icosphere(subdivisions=2)
+    mouth = render([mesh], (140, 90, 68), 0, (100, 80), portrait=True, closeup="mouth")
+    assert mouth.size == (100, 80)
+    with pytest.raises(ValueError, match="mouth detail"):
+        render([mesh], (140, 90, 68), 0, (100, 80), portrait=True, closeup="other")
+
+
+def test_portrait_preset_changes_lighting_without_replacing_studio_default():
+    mesh = trimesh.creation.icosphere(subdivisions=2)
+    def preview(**options):
+        return np.asarray(render([mesh], (155, 115, 95), 0, (96, 120),
+                                 portrait=True, **options))
+    studio = preview()
+    np.testing.assert_array_equal(studio, preview(lighting="studio"))
+    portrait = preview(lighting="portrait")
+    assert portrait.shape == studio.shape
+    assert np.mean(abs(portrait.astype(float)-studio)) > 5

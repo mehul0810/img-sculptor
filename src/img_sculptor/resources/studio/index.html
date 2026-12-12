@@ -9,7 +9,9 @@
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
     aside { width: 375px; background: var(--panel); border-right: 1px solid var(--border); padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
-    main { flex: 1; position: relative; }
+    main { flex: 1; min-width: 0; min-height: 0; position: relative; }
+    canvas { display: block; }
+    :focus-visible { outline: 2px solid #89c3ff; outline-offset: 3px; }
     h1 { font-size: 18px; font-weight: 700; }
     .sub { font-size: 12px; color: var(--muted); }
     label { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; margin-bottom: 3px; }
@@ -24,6 +26,16 @@
     .layer-toggle { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
     .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: rgba(46,160,67,0.18); color: #56d364; }
     #hud { position: absolute; top: 14px; right: 14px; background: rgba(19,24,34,0.88); backdrop-filter: blur(8px); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; font-size: 12px; max-width: 320px; line-height: 1.45; }
+    .grid2 > * { min-width: 0; }
+    @media (max-width: 950px) {
+      #hud { left: 6px; right: auto; top: 6px; max-width: 40%; padding: 6px; font-size: 11px; }
+      #metricsText { display: none; }
+    }
+    @media (max-width: 700px) {
+      body { flex-direction: column; height: 100dvh; }
+      main { order: -1; flex: 0 0 42vh; min-height: 240px; width: 100%; }
+      aside { flex: 1 1 auto; min-height: 0; width: 100%; border-right: 0; border-top: 1px solid var(--border); }
+    }
   </style>
 </head>
 <body>
@@ -34,32 +46,48 @@
     </div>
 
     <div class="card">
+      <label class="layer-toggle"><input type="checkbox" id="simulate" /> Add baked clothing and hair motion</label>
+      <p class="sub">Adds a second walk. It takes longer to generate and increases the model size.</p>
+      <label class="layer-toggle"><input type="checkbox" id="atlas" /> Use CT bones and leg muscle paths (retain CC BY and MIT credits)</label>
+    </div>
+    <div class="card">
       <div>
-        <label>Prompt</label>
+        <label for="prompt">Prompt</label>
         <textarea id="prompt">Fictional clothed survivor, 176cm, hazel eyes</textarea>
       </div>
       <p class="sub">Reference limits: 50 MB per image, 100 MB combined, 16 megapixels per image.</p>
       <div class="grid2">
         <div>
-          <label>Front Ref</label>
+          <label for="frontImg">Front Ref</label>
           <input type="file" id="frontImg" accept="image/*" />
         </div>
         <div>
-          <label>Side Ref</label>
+          <label for="sideImg">Side Ref</label>
           <input type="file" id="sideImg" accept="image/*" />
         </div>
         <div>
-          <label>Back Ref</label>
+          <label for="backImg">Back Ref</label>
           <input type="file" id="backImg" accept="image/*" />
         </div>
         <div>
-          <label>Held-Out 3/4</label>
+          <label for="heldOutImg">Held-Out 3/4</label>
           <input type="file" id="heldOutImg" accept="image/*" />
+        </div>
+      </div>
+      <p class="sub" id="cropHelp">Optional close-ups need a full-body front reference. Crop from crown to chin with plain side margins. Use at least 192 pixels per side.</p>
+      <div class="grid2">
+        <div>
+          <label for="faceFront">Face front</label>
+          <input type="file" id="faceFront" accept="image/*" aria-describedby="cropHelp" />
+        </div>
+        <div>
+          <label for="faceSide">Face profile</label>
+          <input type="file" id="faceSide" accept="image/*" aria-describedby="cropHelp" />
         </div>
       </div>
       <div class="grid2">
         <div>
-          <label>Quality</label>
+          <label for="quality">Quality</label>
           <select id="quality">
             <option value="draft">Draft</option>
             <option value="balanced">Balanced</option>
@@ -68,7 +96,7 @@
           </select>
         </div>
         <div>
-          <label>Pose</label>
+          <label for="pose">Pose</label>
           <select id="pose">
             <option value="a_pose" selected>A-Pose</option>
             <option value="t_pose">T-Pose</option>
@@ -107,28 +135,43 @@
 
     <div class="card">
       <label>Animation &amp; FACS Expressions</label>
-      <button id="animBtn" class="btn-secondary" disabled>Play Walk &amp; Shoulder Bend</button>
-      <div><label>Smile <span id="v_smile">0.00</span></label><input type="range" id="m_smile" min="0" max="1" step="0.05" value="0" /></div>
-      <div><label>Jaw Open <span id="v_jaw">0.00</span></label><input type="range" id="m_jaw" min="0" max="1" step="0.05" value="0" /></div>
-      <div><label>Blink <span id="v_blink">0.00</span></label><input type="range" id="m_blink" min="0" max="1" step="0.05" value="0" /></div>
+      <label for="animationClip">Animation</label>
+      <select id="animationClip" disabled>
+        <option value="">No animation loaded</option>
+      </select>
+      <button id="animBtn" class="btn-secondary" disabled>Play animation</button>
+      <div><label for="m_smile">Smile <span id="v_smile">0.00</span></label><input type="range" id="m_smile" min="0" max="1" step="0.05" value="0" /></div>
+      <div><label for="m_jaw">Jaw Open <span id="v_jaw">0.00</span></label><input type="range" id="m_jaw" min="0" max="1" step="0.05" value="0" /></div>
+      <div><label for="m_blink">Blink <span id="v_blink">0.00</span></label><input type="range" id="m_blink" min="0" max="1" step="0.05" value="0" /></div>
+      <div id="gazeControls" hidden>
+        <div class="sub">Eye direction in degrees from the character’s perspective. Positive values look left or up.</div>
+        <label for="gazeL">Left eye <span id="gazeLValue">0°</span></label>
+        <input id="gazeL" type="range" min="-9" max="9" step=".5" value="0" />
+        <label for="gazeR">Right eye <span id="gazeRValue">0°</span></label>
+        <input id="gazeR" type="range" min="-9" max="9" step=".5" value="0" />
+        <label for="gazeY">Vertical gaze <span id="gazeYValue">0°</span></label>
+        <input id="gazeY" type="range" min="-5" max="5" step=".5" value="0" />
+        <button id="gazeReset" class="btn-secondary" type="button">Center eyes</button>
+      </div>
     </div>
 
     <div class="card">
-      <label>Anatomical Layers (X-Ray)</label>
+      <div>Anatomical layers</div>
+      <div class="sub">Hide skin and eyes to inspect the moving skeleton and muscles. These layers show estimated anatomy.</div>
       <div class="grid2">
         <label class="layer-toggle"><input type="checkbox" id="chk_skin" checked /> Skin</label>
         <label class="layer-toggle"><input type="checkbox" id="chk_eyes" checked /> Eyes</label>
         <label class="layer-toggle"><input type="checkbox" id="chk_muscles" /> Muscles</label>
         <label class="layer-toggle"><input type="checkbox" id="chk_skeleton" /> Skeleton</label>
       </div>
-      <div><label>Skin Opacity <span id="v_xray">1.00</span></label><input type="range" id="xray" min="0.05" max="1.0" step="0.05" value="1.0" /></div>
+      <div><label for="xray">Skin Opacity <span id="v_xray">1.00</span></label><input type="range" id="xray" min="0.05" max="1.0" step="0.05" value="1.0" /></div>
     </div>
 
     <a id="downloadBtn" class="btn-secondary" style="display:none;" download>Download Skinned .GLB</a>
   </aside>
 
   <main id="viewport">
-    <div id="hud">
+    <div id="hud" role="status" aria-live="polite">
       <div>Status: <span id="statusText">Ready</span></div>
       <div id="metricsText" style="margin-top:6px; color: var(--muted);"></div>
     </div>
@@ -174,7 +217,29 @@
     let mixer = null;
     let action = null;
     let playing = false;
+    let clips = [];
     const skinMeshes = [];
+    const eyeMeshes = [];
+    const gazeInputs = ['gazeL','gazeR','gazeY'].map(id=>document.getElementById(id));
+    function setGaze() {
+      const [left,right,vertical] = gazeInputs.map(input=>input.valueAsNumber);
+      for (const input of gazeInputs) document.getElementById(input.id+'Value').textContent = input.value+'°';
+      for (const mesh of eyeMeshes) {
+        const ids = mesh.morphTargetDictionary;
+        for (const [side,x] of [['L',left],['R',right]]) {
+          for (const [direction,value] of [['left',x/9],['right',-x/9],['up',vertical/5],['down',-vertical/5]]) {
+            mesh.morphTargetInfluences[ids['gaze_'+direction+'_'+side]] = Math.max(0,value);
+          }
+        }
+      }
+    }
+    function centerEyes() {
+      for (const input of gazeInputs) input.value = '0';
+      setGaze();
+    }
+    for (const input of gazeInputs) input.addEventListener('input',setGaze);
+    document.getElementById('gazeReset').addEventListener('click',centerEyes);
+    const animatedExpressions = new Map();
     const clock = new THREE.Clock();
     const loader = new GLTFLoader();
 
@@ -183,11 +248,33 @@
       for (const mesh of skinMeshes) {
         const weights = mesh.morphTargetInfluences;
         if (!weights) continue;
-        weights[0] = parseFloat(document.getElementById('m_blink').value);
-        weights[1] = parseFloat(document.getElementById('m_jaw').value);
-        weights[2] = parseFloat(document.getElementById('m_smile').value);
+        const animated = animatedExpressions.get(mesh) || [0, 0, 0];
+        weights[0] = Math.min(1, animated[0] + parseFloat(document.getElementById('m_blink').value));
+        weights[1] = Math.min(1, animated[1] + parseFloat(document.getElementById('m_jaw').value));
+        weights[2] = Math.min(1, animated[2] + parseFloat(document.getElementById('m_smile').value));
       }
     }
+
+    function selectAnimation() {
+      if (action) action.stop();
+      playing = false;
+      animatedExpressions.clear();
+      for (const mesh of skinMeshes) {
+        if (mesh.morphTargetInfluences) mesh.morphTargetInfluences.fill(0, 4);
+      }
+      const selector = document.getElementById('animationClip');
+      const clip = clips[Number(selector.value)];
+      action = mixer && clip ? mixer.clipAction(clip) : null;
+      if (action) {
+        action.reset().play();
+        action.paused = true;
+      }
+      document.getElementById('animBtn').disabled = !action;
+      document.getElementById('animBtn').textContent = 'Play animation';
+      applyMorphs();
+    }
+
+    document.getElementById('animationClip').addEventListener('change', selectAnimation);
 
     function applyLayerVisibility() {
       if (!currentRoot) return;
@@ -240,7 +327,7 @@
       playing = !playing;
       action.paused = !playing;
       if (playing && !action.isRunning()) action.play();
-      document.getElementById('animBtn').textContent = playing ? 'Pause Walk & Shoulder Bend' : 'Play Walk & Shoulder Bend';
+      document.getElementById('animBtn').textContent = playing ? 'Pause animation' : 'Play animation';
     });
 
     document.getElementById('generateBtn').addEventListener('click', async () => {
@@ -252,6 +339,8 @@
       const form = new FormData();
       form.append('prompt', document.getElementById('prompt').value);
       form.append('quality', document.getElementById('quality').value);
+      form.append('atlas_anatomy', String(document.getElementById('atlas').checked));
+      form.append('simulate', String(document.getElementById('simulate').checked));
       form.append('skin_template', document.getElementById('skinTemplate').value);
       form.append('pore_detail', document.getElementById('poreDetail').value);
       if (document.getElementById('lockOverrides').checked) {
@@ -261,7 +350,8 @@
         form.append('body_fat', document.getElementById('fat').value);
         form.append('skin_melanin', document.getElementById('melanin').value);
       }
-      [['frontImg', 'front'], ['sideImg', 'side'], ['backImg', 'back'], ['heldOutImg', 'held_out']].forEach(([elId, keyName]) => {
+      [['frontImg', 'front'], ['sideImg', 'side'], ['backImg', 'back'], ['heldOutImg', 'held_out'],
+       ['faceFront', 'face_front'], ['faceSide', 'face_side']].forEach(([elId, keyName]) => {
         const f = document.getElementById(elId).files[0];
         if (f) form.append(keyName, f);
       });
@@ -273,35 +363,87 @@
 
         const qr = data.manifest.quality_report;
         const m = qr.metrics;
-        status.textContent = `${m.functional_mesh ? qr.qualification_level : "Unqualified"} · ${m.execution_time_s}s`;
+        status.textContent = 'Loading generated model...';
         document.getElementById('metricsText').textContent =
           `Renderer: ${m.render_backend_used}. Skin: ${m.skin_faces} faces. Outline overlap: ${m.mean_silhouette_iou}.`;
 
+        const crops = data.manifest.reference_analysis?.inferred?.face_registration?.closeup_used;
+        for (const [key, label] of [['front','Front close-up'],['side','Profile close-up']]) {
+          if (typeof crops?.[key] === 'boolean') {
+            document.getElementById('metricsText').textContent += crops[key]
+              ? ' '+label+' contributed to fitting.'
+              : ' '+label+' lacked reliable features. Using available panel cues or defaults.';
+          }
+        }
         const dl = document.getElementById('downloadBtn');
         dl.href = data.glb_url;
         dl.style.display = 'block';
 
-        loader.load(data.glb_url, (gltf) => {
-          if (currentRoot) scene.remove(currentRoot);
-          currentRoot = gltf.scene;
-          scene.add(currentRoot);
-          skinMeshes.length = 0;
-          currentRoot.traverse((o) => {
-            if (o.isMesh && (o.name || '').toLowerCase().includes('skin')) skinMeshes.push(o);
-          });
-          applyLayerVisibility();
-          applyMorphs();
-
-          mixer = new THREE.AnimationMixer(currentRoot);
-          if (gltf.animations && gltf.animations.length > 0) {
-            action = mixer.clipAction(gltf.animations[0]);
-            action.play();
-            action.paused = true;
-            playing = false;
-            document.getElementById('animBtn').disabled = false;
-            document.getElementById('animBtn').textContent = 'Play Walk & Shoulder Bend';
+        const gltf = await loader.loadAsync(data.glb_url);
+        if (currentRoot) {
+          if (mixer) {
+            mixer.stopAllAction();
+            mixer.uncacheRoot(currentRoot);
           }
+          scene.remove(currentRoot);
+          const resources = new Set();
+          currentRoot.traverse(obj => {
+            if (!obj.isMesh) return;
+            resources.add(obj.geometry);
+            if (obj.skeleton) resources.add(obj.skeleton);
+            for (const material of [obj.material].flat()) {
+              resources.add(material);
+              for (const value of Object.values(material)) {
+                if (value?.isTexture) resources.add(value);
+              }
+            }
+          });
+          for (const resource of resources) resource.dispose();
+        }
+        currentRoot = gltf.scene;
+        scene.add(currentRoot);
+        // Leave room for the forward boot and vertical travel on the walk.
+        const bounds = new THREE.Box3().setFromObject(currentRoot, true);
+        const size = bounds.getSize(new THREE.Vector3());
+        const center = bounds.getCenter(new THREE.Vector3());
+        const fit = Math.max(size.y, size.x / camera.aspect);
+        controls.target.copy(center);
+        camera.position.set(center.x, center.y + size.y * .07,
+                            center.z + .61 * fit / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+        controls.update();
+        skinMeshes.length = 0;
+        eyeMeshes.length = 0;
+        animatedExpressions.clear();
+        currentRoot.traverse((o) => {
+          if (o.isMesh && o.morphTargetDictionary?.gaze_left_L !== undefined) eyeMeshes.push(o);
+          if (o.isMesh && (o.name || '').toLowerCase().includes('skin')) skinMeshes.push(o);
         });
+        document.getElementById('gazeControls').hidden = !eyeMeshes.length;
+        centerEyes();
+        applyLayerVisibility();
+        applyMorphs();
+        mixer = new THREE.AnimationMixer(currentRoot);
+        clips = gltf.animations || [];
+        const selector = document.getElementById('animationClip');
+        selector.replaceChildren();
+        for (const [index, clip] of clips.entries()) {
+          const option = document.createElement('option');
+          option.value = String(index);
+          option.textContent = clip.name === 'walk_with_dynamics' ? 'Walk with clothing and hair motion'
+            : clip.name === 'walk_and_shoulder_bend' ? 'Walk and shoulder bend' : (clip.name || `Animation ${index + 1}`);
+          selector.append(option);
+        }
+        if (!clips.length) {
+          const option = document.createElement('option');
+          option.value = '';
+          option.textContent = 'No animation loaded';
+          selector.append(option);
+        }
+        const dynamicsIndex = clips.findIndex((clip) => clip.name === 'walk_with_dynamics');
+        if (dynamicsIndex >= 0) selector.value = String(dynamicsIndex);
+        selector.disabled = clips.length < 2;
+        selectAnimation();
+        status.textContent = `${m.functional_mesh ? qr.qualification_level : "Unqualified"} · ${m.execution_time_s}s`;
       } catch (err) {
         status.textContent = 'Error: ' + err.message;
       } finally {
@@ -318,7 +460,22 @@
     function animate() {
       requestAnimationFrame(animate);
       const dt = clock.getDelta();
-      if (mixer && playing) mixer.update(dt);
+      if (mixer && playing) {
+        // Restore the last animated values before the mixer skips unchanged channels.
+        for (const [mesh, values] of animatedExpressions) {
+          for (let i = 0; i < 3; i++) mesh.morphTargetInfluences[i] = values[i];
+        }
+        mixer.update(dt);
+        const clip = clips[Number(document.getElementById('animationClip').value)];
+        if (clip && clip.name === 'walk_with_dynamics') {
+          for (const mesh of skinMeshes) {
+            if (mesh.morphTargetInfluences) {
+              animatedExpressions.set(mesh, mesh.morphTargetInfluences.slice(0, 3));
+            }
+          }
+        }
+        applyMorphs();
+      }
       controls.update();
       renderer.render(scene, camera);
     }

@@ -29,9 +29,11 @@ class ClothingSpec:
     trouser_rgb: Tuple[int, int, int] = (54, 58, 66)
     boot_rgb: Tuple[int, int, int] = (46, 36, 30)
     hair_rgb: Tuple[int, int, int] = (48, 34, 24)
+    jacket_hem_from_top: float | None = None
+    chest_pocket_side: int = 0
 
 
-def parse_clothing_spec(prompt: str, palette: dict | None = None) -> ClothingSpec:
+def parse_clothing_spec(prompt: str, palette: dict | None = None, *, hem=None) -> ClothingSpec:
     """The default clothed template wears an outdoor outfit. Explicit colors take priority."""
     text = prompt.lower()
     defaults = ClothingSpec()
@@ -52,6 +54,7 @@ def parse_clothing_spec(prompt: str, palette: dict | None = None) -> ClothingSpe
             return tuple(sample)
         return getattr(defaults, key)
 
+    pocket = re.search(r"\b(left|right) (?:zip(?:pered)? )?chest pocket\b", text)
     return ClothingSpec(
         has_jacket=True, has_trousers=True, has_boots=True,
         has_backpack=bool(re.search(r"\b(?:survivor|backpack|pack|tactical)\b", text)),
@@ -59,6 +62,8 @@ def parse_clothing_spec(prompt: str, palette: dict | None = None) -> ClothingSpe
         trouser_rgb=color("trouser_rgb", "pants|trousers"),
         boot_rgb=color("boot_rgb", "shoes|boots"),
         hair_rgb=color("hair_rgb", "hair"),
+        jacket_hem_from_top=hem if type(hem) in (float, int) and .42 <= hem <= .51 else None,
+        chest_pocket_side=(1 if pocket[1] == "left" else -1) if pocket else 0,
     )
 
 
@@ -78,9 +83,21 @@ def build_clothed_human_mesh(
     parts.extend(head)
     uv = []
     bindings = []
+    panels, tail, hardware = [], [], []
     end = 0
     face_range = None
+    shell_end = len(parts[0][1].vertices)
     for region, mesh, local in parts:
+        for name, start, rows, cols in mesh.metadata.get("panels", []):
+            panels.append([name, end+start, rows, cols])
+        if "shell_rim" in mesh.metadata:
+            start, stop = mesh.metadata["shell_rim"]
+            hardware.append([end+start, end+stop])
+        if "tail_guide" in mesh.metadata:
+            start, stop = mesh.metadata.get("tail_vertex_range", (0, len(mesh.vertices)))
+            tail.append([end+start, end+stop, mesh.metadata["tail_guide"]])
+        if mesh.metadata.get("binding") == "torso" and region in {"cuff", "zip", "metal", "stitch"}:
+            hardware.append([end, end+len(mesh.vertices)])
         if region == "face":
             face_range = [end, end + len(mesh.vertices)]
         uv.append(atlas_uv(region, local))
@@ -96,8 +113,14 @@ def build_clothed_human_mesh(
             bindings.append([end, binding])
     combined = trimesh.util.concatenate([mesh for _, mesh, _ in parts])
     combined.visual = trimesh.visual.TextureVisuals(uv=np.vstack(uv))
+    if clothing.has_jacket:
+        from img_sculptor.anatomy.garment_assembly import connect_sleeves
+        shell = parts[0][1]
+        combined = connect_sleeves(combined, shell.metadata['sleeve_entries'],
+                                   shell.metadata['panels'][0][3], panels, lm.total_height)
     combined.metadata.clear()
     combined.metadata.update(surface_bindings=bindings, surface_layout=SURFACE_LAYOUT, face_range=face_range,
+                             panels=panels, ponytail=tail, hardware=hardware, shell_end=shell_end,
                              subsurface_scattering=genome.subsurface_scattering)
     return combined, eyes
 

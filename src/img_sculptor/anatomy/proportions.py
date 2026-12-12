@@ -1,4 +1,4 @@
-"""Medically grounded anthropometric proportions and anatomical landmarks (meters, Y-up)."""
+"""Procedural body proportions and anatomical landmarks (meters, Y-up)."""
 
 from __future__ import annotations
 
@@ -60,18 +60,22 @@ def compute_landmarks(genome: AnatomyGenome) -> AnatomicalLandmarks:
     fat = genome.body_fat
     mus = genome.muscle_mass
 
-    # 7.6 to 8.0 heads depending on height/build
-    head_h = h / _lerp(7.6, 8.0, (h - 1.55) / 0.40)
+    # Keep the adult head-height prior bounded across the supported stature range.
+    head_h = h / _lerp(7.6, 8.0, min(1., max(0., (h - 1.55) / .40)))
     head_w = head_h * 0.68 * genome.cranial_width_factor
     head_d = head_h * 0.84
 
     # Vertical anatomical landmarks (proportional to height & limb factor)
     y_ankle = 0.045 * h
-    y_knee = (0.285 * limb_f) * h
-    y_hip = (0.525 * limb_f) * h
+    # A literal leg multiplier can move the hip above the lumbar joint.
+    # Saturate the length response, then distribute the remaining torso
+    # between pelvis and shoulders while preserving the neutral proportions.
+    leg_delta = .047 * math.tanh(.48*(limb_f-1)/.047)
+    y_hip = (.525 + leg_delta) * h
+    y_knee = (y_ankle + y_hip) / 2
     y_pelvis_top = y_hip + 0.065 * h
-    y_navel = 0.605 * h
-    y_chest = 0.725 * h
+    y_navel = (.605 + .78*leg_delta) * h
+    y_chest = (.725 + .30*leg_delta) * h
     y_shoulder = 0.818 * h
     y_neck_base = 0.840 * h
     y_chin = h - head_h
@@ -109,14 +113,18 @@ def compute_landmarks(genome: AnatomyGenome) -> AnatomicalLandmarks:
     sh_x = half_shoulder * 0.94
     sh_y = y_shoulder
 
-    el_x = sh_x + math.sin(arm_rad) * upper_arm_len
-    el_y = sh_y - math.cos(arm_rad) * upper_arm_len
-    el_z = -0.015 if genome.pose != PosePreset.ATHLETIC else -0.03
+    unit = h/1.75
+    el_z = (-.015 if genome.pose != PosePreset.ATHLETIC else -.03)*unit
+    shoulder_z = -.01*unit
+    upper_span = math.sqrt(upper_arm_len**2-(el_z-shoulder_z)**2)
+    el_x = sh_x + math.sin(arm_rad) * upper_span
+    el_y = sh_y - math.cos(arm_rad) * upper_span
 
     wr_rad = arm_rad * 0.82
-    wr_x = el_x + math.sin(wr_rad) * forearm_len
-    wr_y = el_y - math.cos(wr_rad) * forearm_len
-    wr_z = 0.035 if genome.pose == PosePreset.A_POSE else (0.08 if genome.pose == PosePreset.ATHLETIC else 0.0)
+    wr_z = (.035 if genome.pose == PosePreset.A_POSE else (.08 if genome.pose == PosePreset.ATHLETIC else 0.))*unit
+    lower_span = math.sqrt(forearm_len**2-(wr_z-el_z)**2)
+    wr_x = el_x + math.sin(wr_rad) * lower_span
+    wr_y = el_y - math.cos(wr_rad) * lower_span
 
     pelvis_shift_x = 0.022 if genome.pose == PosePreset.CONTRAPPOSTO else 0.0
 
@@ -129,8 +137,8 @@ def compute_landmarks(genome: AnatomyGenome) -> AnatomicalLandmarks:
         "head": (0.0, y_eye, 0.01),
         "clavicle_L": (0.03, y_neck_base - 0.01, 0.02),
         "clavicle_R": (-0.03, y_neck_base - 0.01, 0.02),
-        "shoulder_L": (sh_x, sh_y, -0.01),
-        "shoulder_R": (-sh_x, sh_y, -0.01),
+        "shoulder_L": (sh_x, sh_y, shoulder_z),
+        "shoulder_R": (-sh_x, sh_y, shoulder_z),
         "elbow_L": (el_x, el_y, el_z),
         "elbow_R": (-el_x, el_y, el_z),
         "wrist_L": (wr_x, wr_y, wr_z),

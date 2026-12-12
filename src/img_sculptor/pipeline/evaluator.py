@@ -50,6 +50,8 @@ def evaluate_asset(
     reference_source: str = "none",
     reference_hashes: Optional[Dict[str, str]] = None,
     surface_layout: Optional[str] = None,
+    simulate: bool = False,
+    trace_samples: int = 0,
 ) -> QualityReport:
     """Run quantitative quality gates and assign evidence-backed QualificationLevel."""
     passed: List[str] = []
@@ -124,7 +126,8 @@ def evaluate_asset(
     glb_valid = glb_path.exists() and glb_path.stat().st_size > 1024
     surface_info = None
     if SURFACE_LAYOUT in (surface_layout, rig_data.get("surface_layout"), skin_mesh.metadata.get("surface_layout")):
-        surface_info = inspect_surface_materials(glb_path, expected_face_size=rig_data.get("face_resolution"))
+        surface_info = inspect_surface_materials(glb_path, expected_face_size=rig_data.get("face_resolution"),
+                                                 motion_rig=rig_data if simulate else None)
         if surface_info["ok"]:
             passed.append("L2_embedded_surface_materials")
         else:
@@ -135,8 +138,10 @@ def evaluate_asset(
                 suggested_fix="Regenerate the embedded material maps, UVs and tangents.",
             ))
     try:
-        skin_info = verify_skinned_glb(glb_path) if glb_valid else {}
-    except (ValueError, KeyError, IndexError, OSError, TypeError, StopIteration, struct.error):
+        skin_info = verify_skinned_glb(
+            glb_path, anatomy_bindings=rig_data.get("anatomy_bindings")
+        ) if glb_valid else {}
+    except (ValueError, KeyError, IndexError, OSError, TypeError, AttributeError, StopIteration, struct.error):
         skin_info = {}
     khronos_res = validate_glb_with_khronos(glb_path) if glb_valid else None
     validator_status = "not_run"
@@ -169,7 +174,7 @@ def evaluate_asset(
             code="UNSKINNED_OR_INVALID_GLB",
             severity="error",
             region="rigging_export",
-            message="GLB is missing JOINTS_0/WEIGHTS_0 skinning or verification animation clip.",
+            message="Check the exported surface and anatomy joint bindings, weights and animation clips.",
             suggested_fix="Run attach_skin_and_animation_to_glb on exported GLB.",
         ))
 
@@ -184,6 +189,8 @@ def evaluate_asset(
             return False
 
     required_views = {"front", "three_quarter", "side_profile", "back"}
+    if trace_samples:
+        required_views.add("portrait_traced")
     renders_ok = required_views <= render_paths.keys() and all(
         valid_preview(render_paths[name])
         for name in required_views

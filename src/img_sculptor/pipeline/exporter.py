@@ -8,6 +8,7 @@ from typing import Dict
 
 import trimesh
 
+from img_sculptor.anatomy import face_identity
 from img_sculptor.anatomy.face_surface import FaceSurface
 from img_sculptor.anatomy.materials import SkinTextureSet
 from img_sculptor.pipeline.glb_skinner import attach_skin_and_animation_to_glb
@@ -73,9 +74,24 @@ def export_asset_package(
     skin_obj = output_dir / "skin.obj"
     skel_obj = output_dir / "skeleton.obj"
     musc_obj = output_dir / "muscles.obj"
-    skin_mesh.export(skin_obj)
-    skeleton_mesh.export(skel_obj)
-    muscles_mesh.export(musc_obj)
+    if rig_data.get("face_shape_model") == face_identity.MODEL:
+        notice = face_identity.license_text()
+        # Standalone OBJ copies must retain attribution without a sidecar.
+        skin_mesh.export(skin_obj, header="\n# ".join(notice.splitlines()))
+        path = output_dir / face_identity.NOTICE
+        path.write_text(notice, encoding="utf-8")
+        material_maps["face_shape_license"] = str(path)
+    else:
+        skin_mesh.export(skin_obj)
+    headers = {}
+    if rig_data.get("atlas_anatomy"):
+        from img_sculptor.anatomy.atlas_bones import NOTICE, credits
+        path = output_dir / NOTICE
+        path.write_text(credits(), encoding="utf-8")
+        material_maps["anatomy_license"] = str(path)
+        headers["header"] = "\n# ".join(credits().splitlines())
+    skeleton_mesh.export(skel_obj, **headers)
+    muscles_mesh.export(musc_obj, **headers)
 
     rig_path = output_dir / "rig.json"
     rig_path.write_text(json.dumps(rig_data, indent=2), encoding="utf-8")

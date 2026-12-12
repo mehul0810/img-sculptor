@@ -27,7 +27,7 @@ def _tube(points, radii, count, folds=0.0, fold_phase=0.0):
     radii = np.asarray(radii, dtype=float)
     if folds:
         t = np.arange(len(points), dtype=float)
-        refined = np.linspace(0, len(points)-1, (len(points)-1)*4+1)
+        refined = np.linspace(0, len(points)-1, (len(points)-1)*(7 if count >= 32 else 4)+1)
         points = PchipInterpolator(t, points)(refined)
         radii = PchipInterpolator(t, radii)(refined)
     mesh, uv = _limb_tube(list(points), [tuple(r) for r in radii], sections=count)
@@ -35,14 +35,40 @@ def _tube(points, radii, count, folds=0.0, fold_phase=0.0):
         verts = np.array(mesh.vertices, copy=True)
         for i, point in enumerate(points):
             angle = np.arange(count) * (2 * np.pi / count)
-            # Angled compression folds near the elbows and cuffs.
+            # Short oblique furrows cluster at the bent elbow and above the
+            # cuff. Restrict each to part of the sleeve circumference.
             u = i / max(1, len(points)-1)
-            envelope = (0.18 + 0.74*np.exp(-((u-.62)/.112)**2)
-                        + 0.45*np.exp(-((u-.91)/.10)**2))
-            wave = (np.sin(u*73 + 1.95*np.sin(angle + fold_phase))
-                    + .44*np.sin(u*103-angle*2+fold_phase))
+            wave = np.zeros(count)
+            for station, slope, width, strength, phase in (
+                (.476, -.051, .021, .38, -.45),
+                (.585, .035, .021, .69, .1),
+                (.637, -.035, .021, .85, 1.5),
+                (.691, .041, .024, .72, -.8),
+                (.810, .051, .021, .46, -1.2),
+                (.878, -.033, .021, .54, .9),
+                (.929, .024, .022, .37, -.5),
+            ):
+                distance = (u-station-slope*np.sin(angle+phase+fold_phase)) / width
+                crease = np.exp(-distance**2)-.48*np.exp(-((distance-1.45)/1.10)**2)
+                arc = .23+.77*np.clip(.5+.5*np.sin(angle+phase+fold_phase), 0, 1)
+                wave -= 1.35*strength*crease*arc
+            # Elbow compression falls mostly on the inner sleeve. Its softer
+            # opposing ridge fades toward the side instead of circling the arm.
+            elbow = .666 + .025*np.sin(angle+.4+fold_phase)
+            radial = (u-elbow)/.036
+            inner = (.5+.5*np.cos(angle-.45+fold_phase))**2
+            wave += .50*inner*(np.exp(-((radial-1.25)/1.4)**2)
+                               -.8*np.exp(-radial**2))
+            # Fine folds flow into the fixed cuff rather than ending as an
+            # abrupt ring. Fade completely over the pinned endpoint rows.
+            wrist = .87+.018*np.sin(angle+fold_phase)
+            radial = (u-wrist)/.034
+            cuff_fade = np.clip((.97-u)/.12, 0., 1.)
+            wave += cuff_fade*.25*(.35+.65*np.maximum(np.cos(angle+.25),0.))*(
+                np.exp(-((radial-1.2)/1.3)**2)-.75*np.exp(-radial**2))
+            wave += .07*np.sin(2*angle+fold_phase)*np.exp(-((u-.42)/.21)**2)
             section = slice(i*count, (i+1)*count)
-            verts[section] = point + (verts[section]-point)*(1 + folds*envelope*wave[:, None])
+            verts[section] = point + (verts[section]-point)*(1 + folds*wave[:, None])
         ring_vertices = verts[:len(points)*count].reshape(len(points), count, 3)
         pinned = np.zeros(len(points), dtype=bool)
         pinned[:2] = True
@@ -95,13 +121,16 @@ def build_limbs(lm, genome, clothing, segments=44):
         # Multiple rings around the elbow provide a gentler change in volume.
         arm_t = [.19, .30, .49, .65, .82, 1]
         arm_points = [
-            sh + np.array([-sign*.035*h, -.006*h, 0]),
-            sh + np.array([-sign*.017*h, -.015*h, 0]),
+            sh + np.array([-sign*.035*h, -.010*h, 0]),
+            sh + np.array([-sign*.017*h, -.017*h, 0]),
             sh + np.array([-sign*.004*h, -.024*h, 0]),
         ] + [sh * (1-t) + el*t for t in arm_t]
         arm_points += [el*.74+wr*.26, el*.43+wr*.57, el*.16+wr*.84, wr]
-        a = [(.013,.016),(.029,.036),(.043,.046),(.049,.049),(.047,.046),(.045,.042),(.042,.040),(.039,.037),(.038,.036),(.039,.036),(.037,.034),(.033,.030),(.029,.026)]
+        a = [(.013,.016),(.029,.035),(.041,.044),(.046,.047),(.046,.045),(.044,.042),(.042,.040),(.039,.037),(.038,.036),(.039,.036),(.037,.034),(.033,.030),(.029,.026)]
         add_tube(arm_region, arm_points, [((x*build+pad)*h/1.7,(z*build+pad)*h/1.7) for x,z in a], folds=.11 if coat else 0, fold_phase=sign*.7)
+        if coat:
+            sleeve = parts[-1][1]
+            sleeve.metadata["panels"] = [["sleeve_"+side, 0, (len(sleeve.vertices)-2)//n, n]]
         direction = _unit(wr-el)
         if coat:
             add_tube('cuff', [wr-direction*.041*h/1.7, wr-direction*.025*h/1.7, wr+direction*.002*h/1.7], [(.045*h/1.7,.042*h/1.7),(.044*h/1.7,.041*h/1.7),(.040*h/1.7,.037*h/1.7)], n)

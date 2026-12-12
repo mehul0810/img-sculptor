@@ -170,7 +170,12 @@ def create_eye_material(genome: AnatomyGenome) -> trimesh.visual.material.PBRMat
         draw.line(coords, fill=int(rng.uniform(30, 78)), width=int(rng.integers(1, 4)))
     vessels = np.asarray(vessel_layer.filter(ImageFilter.GaussianBlur(.8)), dtype=np.float32)/255
     vessels *= np.clip((r-.455)/.06, 0, 1)
-    sclera -= vessels[...,None]*[55, 79, 72]
+    # Warm the exposed corners progressively. Keep this transition away
+    # from the iris and vary the falloff along the vascular pattern.
+    corners = np.clip((np.abs(x)-.5+.012*broad)/.34, 0., 1.)
+    corners = corners**2*(3-2*corners)
+    sclera -= corners[..., None]*[11, 38, 32]
+    sclera -= vessels[...,None]*[55, 88, 78]
 
     iris_r = .445 + .0035*broad + .0015*fine
     # Blend the outer boundary rather than painting a uniformly black ring.
@@ -182,12 +187,18 @@ def create_eye_material(genome: AnatomyGenome) -> trimesh.visual.material.PBRMat
               + .025*np.sin(73*radial + fine*2.3))
     # A warm inner collarette is most apparent in light and hazel eyes.
     collarette = np.exp(-((r-.205)/.048)**2) * np.clip(.68+.1*broad, .35, .95)
+    # Dark radial crypts at the collarette and broken contraction furrows
+    # toward the periphery. They affect iris pigment under the glossy surface.
+    crypts = np.clip((fine+.32*filaments-.62)*1.2, 0, 1)
+    crypts *= np.exp(-((r-.255-.014*broad)/.034)**2)
+    furrows = np.exp(-((r-.367-.009*broad-.003*fine)/.005)**2)
+    fibres *= 1-.26*crypts-.16*furrows
     limbus = np.clip((r-.36)/.085, 0, 1)
     iris = np.empty_like(sclera)
     for i in range(3):
         iris[...,i] = np.clip(rgb[i]*fibres*(1-.55*limbus) + collarette*(24, 10, -5)[i], 0, 255)
     color = sclera*(1-soft_iris[...,None]) + iris*soft_iris[...,None]
-    pupil = np.clip((.162-r)/.008, 0, 1)
+    pupil = np.clip((.166+.002*broad-r)/.016, 0, 1)
     color = color*(1-pupil[...,None]) + np.array([6, 7, 7])*pupil[...,None]
     # Soft upper-lid shadow is intentionally small so the material remains
     # usable in ordinary glTF viewers with their own lights.
@@ -202,6 +213,8 @@ def create_eye_material(genome: AnatomyGenome) -> trimesh.visual.material.PBRMat
     lower_edge = .32*np.sqrt(np.maximum(0, 1-(x/.82)**2))
     ends = np.clip((.82-np.abs(x))/.10, 0, 1)
     wet = np.exp(-((y-(lower_edge-.012))/.014)**2)*ends
+    upper_edge = -.33*np.maximum(0., 1-(x/.86)**2)
+    wet += .65*np.exp(-((y-upper_edge)/.018)**2)*ends
     roughness = np.clip(.085-.067*wet, .018, .085)
     roughness_image = Image.fromarray(np.asarray(roughness*255, dtype=np.uint8))
     packed = Image.merge('RGB', (

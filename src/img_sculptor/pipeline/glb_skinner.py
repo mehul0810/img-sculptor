@@ -277,10 +277,9 @@ def _compute_region_skin_weights(
             else:
                 chain = [f"hip_{side}", f"knee_{side}", f"ankle_{side}"]
                 anchor = "pelvis"
-            # Find the nearest segment and interpolate between its joints.
-            # Beyond the end of the limb, clamping attaches hands and feet to
-            # the terminal joint. Only the proximal end blends into the torso.
-            projected, distances = [], []
+            # The first projection anchors the shoulder, the second fades
+            # into the wrist or ankle. Both are measured in the rest pose.
+            projected = []
             for a, b in zip(chain[:-1], chain[1:]):
                 first, last = positions[a], positions[b]
                 segment = last - first
@@ -288,23 +287,25 @@ def _compute_region_skin_weights(
                 if length2 < 1e-12:
                     raise ValueError("A limb segment has coincident joints.")
                 t = np.clip((points - first) @ segment / length2, 0, 1)
-                delta = points - (first + t[:, None] * segment)
                 projected.append(t)
-                distances.append(np.einsum("ij,ij->i", delta, delta))
-            segment_id = np.argmin(np.stack(distances, axis=1), axis=1)
-            t = np.where(segment_id == 0, projected[0], projected[1])
-            primary = np.where(segment_id == 0, names[chain[0]], names[chain[1]])
-            secondary = np.where(segment_id == 0, names[chain[1]], names[chain[2]])
             if region.startswith("leg_"):
                 # Fade out the pelvic attachment down the upper thigh. This
                 # keeps the shared crotch ring attached in the walk cycle.
                 thigh = positions[chain[0]][1] - positions[chain[1]][1]
                 alpha = np.clip((positions[chain[0]][1]-points[:, 1]) / max(thigh, 1e-6), 0, 1)
-                anchor_weight = np.clip((.49-alpha)/.28, 0, 1)
+                anchor_weight = np.clip((.57-alpha)/.36, 0, 1)
+                anchor_weight = anchor_weight**2*(3-2*anchor_weight)
             else:
-                anchor_weight = np.where(segment_id == 0, .3 * np.clip(1 - t / .2, 0, 1), 0)
-            # Bend around each joint rather than warping the entire bone.
-            t = np.clip((t-.72)/.28, 0, 1)
+                anchor_weight = .3 * np.clip(1 - projected[0] / .2, 0, 1)
+            # Center the hinge blend on the elbow or knee. Applying the full
+            # distal rotation above the hinge creates a ledge in a bent limb.
+            axis = positions[chain[2]]-positions[chain[0]]
+            distance = (points-positions[chain[1]]) @ axis / max(axis@axis, 1e-12)
+            hinge = distance < .15
+            primary = np.where(hinge, names[chain[0]], names[chain[1]])
+            secondary = np.where(hinge, names[chain[1]], names[chain[2]])
+            t = np.where(hinge, .5+distance/.27, (projected[1]-.72)/.28)
+            t = np.clip(t, 0, 1)
             t = t*t*(3-2*t)
             joints[start:end, 0] = primary
             joints[start:end, 1] = secondary
@@ -343,7 +344,7 @@ def _hm08_expression_deltas(vertices: np.ndarray, rig_data: Dict[str, Any]) -> D
     the same features when the face is resized or fitted to a reference.
     These are simple expression controls, not a validated FACS rig.
     """
-    from img_sculptor.anatomy.head import _template, lash_paths
+    from img_sculptor.anatomy.head import _template, lash_paths, oral_surface
 
     topology = rig_data["head_topology"]
     key = {"hm08_base": "base", "hm08_smooth": "smooth"}.get(topology)
@@ -360,7 +361,8 @@ def _hm08_expression_deltas(vertices: np.ndarray, rig_data: Dict[str, Any]) -> D
     count = len(source)
     lashes = lash_paths() if key == "smooth" else None
     lash_count = len(lashes)*lashes.shape[1]*4 if lashes is not None else 0
-    if first is None or first + count + lash_count > last or last > len(vertices):
+    lining = np.asarray(oral_surface().vertices)
+    if first is None or first + count + lash_count + len(lining) > last or last > len(vertices):
         raise ValueError("Head binding does not contain the expected topology")
     # Estimate axis scales from the mapped vertices. Existing image fitting
     # applies a smooth local warp, so global least squares is a conservative
@@ -388,10 +390,17 @@ def _hm08_expression_deltas(vertices: np.ndarray, rig_data: Dict[str, Any]) -> D
         jaw = np.zeros_like(points)
         jaw[:, 1] = -.035 * mouth * np.clip((6.64-y)/.13, 0, 1)
         jaw[:, 2] = -.008 * mouth * np.clip((6.64-y)/.13, 0, 1)
-        corner = np.exp(-((ax-.18)/.115)**2 - ((y-6.635)/.09)**2)*front
+        # A smile draws the mouth corners out and up, bunches the cheeks,
+        # and lifts the lower eyelid. The lining follows the same warp.
+        corner = np.exp(-((ax-.264)/.164)**2 - ((y-6.635)/.136)**2)*front
+        cheek = np.exp(-((ax-.37)/.15)**2 - ((y-6.91)/.22)**2)*front
+        lower_eye = np.exp(-np.abs((ax-.32)/.15)**4 - ((y-7.245)/.06)**2)*front
+        upper_eye = np.exp(-np.abs((ax-.32)/.15)**4 - ((y-7.328)/.065)**2)*front
+        outer_brow = np.exp(-((ax-.405)/.14)**2 - ((y-7.46)/.10)**2)*front
         smile = np.zeros_like(points)
-        smile[:, 1] = .022*corner
-        smile[:, 0] = np.sign(x)*.012*corner
+        smile[:, 1] = .048*corner + .021*cheek + .008*lower_eye + .002*upper_eye + .004*outer_brow
+        smile[:, 0] = np.tanh(x/.065)*(.027*corner + .004*cheek)
+        smile[:, 2] = .004*cheek + .002*lower_eye
         brow_weight = np.exp(-((ax-.30)/.18)**4 - ((y-7.45)/.075)**2)*front
         brow = np.zeros_like(points)
         brow[:, 1] = -.038*brow_weight
@@ -411,10 +420,14 @@ def _hm08_expression_deltas(vertices: np.ndarray, rig_data: Dict[str, Any]) -> D
         dy, dz = np.moveaxis((lashes-roots)[:, :, 1:], -1, 0)
         lash["blink"][:, :, 1] += (np.cos(angle)-1)*dy - np.sin(angle)*dz
         lash["blink"][:, :, 2] += np.sin(angle)*dy + (np.cos(angle)-1)*dz
+    mouth_start = first + count + lash_count
+    oral_motion = compute(lining)
     result = {}
     for name, delta in local.items():
         data = np.zeros_like(vertices, dtype=np.float32)
         data[first:first+count] = delta * scale
+        if name in ("smile", "jaw_open"):
+            data[mouth_start:mouth_start+len(lining)] = oral_motion[name] * scale
         if lash_count:
             data[first+count:first+count+lash_count] = np.repeat(lash[name].reshape(-1, 3), 4, axis=0) * scale
         result[name] = data
@@ -503,12 +516,41 @@ def _bind_face_material(doc, binary, mesh, triangle_mask, maps):
     mesh.setdefault("extras", {})["face_resolution"] = maps["resolution"]
 
 
+def _anatomy_attributes(doc, buf, rig, layer, primitive):
+    """Bind named components by their generated ranges, never nearest joint."""
+    count = doc["accessors"][primitive["attributes"]["POSITION"]]["count"]
+    ids = {b["name"]: i for i, b in enumerate(rig["bones"])}
+    joints = np.zeros((count, 4), dtype="<u2")
+    weights = np.zeros((count, 4), dtype="<f4")
+    weights[:, 0] = 1.
+    start = 0
+    for stop, joint, _ in rig["anatomy_bindings"][layer]:
+        if not start < stop <= count or joint not in ids:
+            raise ValueError("Invalid anatomy binding.")
+        joints[start:stop, 0] = ids[joint]
+        start = stop
+    if start != count:
+        raise ValueError("Incomplete anatomy layer.")
+    for name, data, component in (("JOINTS_0", joints, 5123), ("WEIGHTS_0", weights, 5126)):
+        view = _append_bin(doc, buf, data.tobytes(), target=34962)
+        primitive["attributes"][name] = len(doc["accessors"])
+        doc["accessors"].append({"bufferView": view, "componentType": component,
+                                 "count": count, "type": "VEC4"})
+
+
 def attach_skin_and_animation_to_glb(glb_path: Path, rig_data: Dict[str, Any], *,
                                      face_triangles=None, face_maps=None) -> None:
     """Inject bone-segment skinning, FACS morph targets, and walk+shoulder-bend animation into GLB."""
     bones = rig_data["bones"]
     gltf_json, bin_buf = _read_glb(glb_path)
 
+    from img_sculptor.anatomy import face_identity
+    if rig_data.get("face_shape_model") == face_identity.MODEL:
+        gltf_json["asset"]["copyright"] = face_identity.license_text()
+    if rig_data.get("atlas_anatomy"):
+        from img_sculptor.anatomy.atlas_bones import credits
+        asset = gltf_json["asset"]
+        asset["copyright"] = (asset.get("copyright", "")+"\n"+credits()).strip()
     nodes = gltf_json.setdefault("nodes", [])
     skin_node_idx = None
     skin_mesh_idx = None
@@ -666,6 +708,26 @@ def attach_skin_and_animation_to_glb(glb_path: Path, rig_data: Dict[str, Any], *
             gltf_json["accessors"].append({"bufferView": ew_bv, "componentType": 5126, "count": len(e_verts), "type": "VEC4"})
             prim["attributes"]["JOINTS_0"] = ej_acc
             prim["attributes"]["WEIGHTS_0"] = ew_acc
+            if rig_data.get("head_topology") == "hm08_smooth":
+                from img_sculptor.anatomy.gaze import gaze_targets
+                normals = _read_accessor(gltf_json, bin_buf, prim["attributes"]["NORMAL"])
+                names = []
+                prim["targets"] = []
+                for name, position, normal in gaze_targets(e_verts, normals):
+                    names.append(name)
+                    target = {}
+                    for attr, delta in (("POSITION", position), ("NORMAL", normal)):
+                        values = delta.astype("<f4")
+                        view = _append_bin(gltf_json, bin_buf, values.tobytes(), target=34962)
+                        target[attr] = len(gltf_json["accessors"])
+                        gltf_json["accessors"].append({
+                            "bufferView": view, "componentType": 5126, "count": len(values),
+                            "type": "VEC3", "min": values.min(axis=0).tolist(),
+                            "max": values.max(axis=0).tolist(),
+                        })
+                    prim["targets"].append(target)
+                eye_mesh.setdefault("extras", {})["targetNames"] = names
+                eye_mesh["weights"] = [0.] * len(names)
         nodes[eyes_node_idx]["skin"] = 0
 
     gltf_json["skins"] = [{
@@ -678,6 +740,13 @@ def attach_skin_and_animation_to_glb(glb_path: Path, rig_data: Dict[str, Any], *
 
     # Promote skinned mesh nodes to scene root per glTF 2.0 spec (avoids NODE_SKINNED_MESH_NON_ROOT)
     skinned_indices = [i for i in (skin_node_idx, eyes_node_idx) if i is not None]
+    for layer in rig_data.get("anatomy_bindings", {}):
+        i = next(i for i, node in enumerate(nodes) if node.get("name") == layer and "mesh" in node)
+        anatomy = gltf_json["meshes"][nodes[i]["mesh"]]
+        primitive, = anatomy["primitives"]
+        _anatomy_attributes(gltf_json, bin_buf, rig_data, layer, primitive)
+        nodes[i]["skin"] = 0
+        skinned_indices.append(i)
     for n in nodes:
         if "children" in n:
             n["children"] = [c for c in n["children"] if c not in skinned_indices]
@@ -727,6 +796,10 @@ def attach_skin_and_animation_to_glb(glb_path: Path, rig_data: Dict[str, Any], *
         "samplers": samplers,
     }]
 
+    if "panels" in rig_data:
+        from img_sculptor.pipeline.motion import append_clip, bake_motion
+        motion = bake_motion(verts, joints, weights, rig_data)
+        append_clip(gltf_json, bin_buf, mesh, skin_node_idx, bone_name_to_node, motion, rig_data)
     gltf_json["buffers"][0]["byteLength"] = len(bin_buf)
     _write_glb(glb_path, gltf_json, bin_buf)
 
@@ -754,7 +827,9 @@ def evaluate_skinned_deformation(glb_path: Path) -> Dict[str, Any]:
             parent_of[c_idx] = p_idx
 
     # Evaluate across both keyframe 1 (t=0.5s) and keyframe 3 (t=1.5s) for full walk + shoulder swing
-    anim = animations[0]
+    # Viewers may place the baked dynamics clip first. This check exercises
+    # the original joint-only test clip. Secondary motion is checked separately.
+    anim = next((a for a in animations if a.get("name") == "walk_and_shoulder_bend"), animations[0])
     skin_node = next(n for n in nodes if n.get("name") == "skin")
     prim = gltf_json["meshes"][skin_node["mesh"]]["primitives"][0]
     verts = _read_accessor(gltf_json, bin_buf, prim["attributes"]["POSITION"])
@@ -770,6 +845,8 @@ def evaluate_skinned_deformation(glb_path: Path) -> Dict[str, Any]:
     for kf_idx in (1, 3):
         rot_at_k: Dict[int, np.ndarray] = {}
         for ch in anim["channels"]:
+            if ch["target"]["path"] != "rotation":
+                continue
             samp = anim["samplers"][ch["sampler"]]
             quats = _read_accessor(gltf_json, bin_buf, samp["output"])
             rot_at_k[ch["target"]["node"]] = quats[kf_idx]
@@ -842,9 +919,38 @@ def validate_glb_with_khronos(glb_path: Path) -> Optional[Dict[str, Any]]:
         return {"execution_error": f"Khronos validator failed: {type(exc).__name__}."}
 
 
-def verify_skinned_glb(glb_path: Path) -> Dict[str, Any]:
+def _validate_anatomy(doc, buf, bindings):
+    """Check both internal layers against the rig and the visible surface."""
+    nodes = doc["nodes"]
+    meshes = {n["name"]: n for n in nodes if "mesh" in n and "name" in n}
+    if set(bindings) != {"muscles", "skeleton"} or meshes["skin"].get("skin") != 0:
+        raise ValueError("Missing anatomy layers or shared rig.")
+    joint_names = [nodes[i]["name"] for i in doc["skins"][0]["joints"]]
+    for layer, ranges in bindings.items():
+        node = meshes[layer]
+        if node.get("skin") != 0:
+            raise ValueError("Unbound anatomy layer.")
+        primitive, = doc["meshes"][node["mesh"]]["primitives"]
+        attrs = primitive["attributes"]
+        p, j, w = [_read_accessor(doc, buf, attrs[key]) for key in ("POSITION", "JOINTS_0", "WEIGHTS_0")]
+        if (not len(p) or not np.isfinite(p).all() or j.shape != (len(p), 4) or w.shape != j.shape
+                or not np.all(w[:, 0] == 1) or np.any(w[:, 1:]) or np.any(j[:, 1:])):
+            raise ValueError("Invalid rigid anatomy weights.")
+        start = 0
+        for stop, joint, _ in ranges:
+            if (type(stop) is not int or not start < stop <= len(p)
+                    or not np.all(j[start:stop, 0] == joint_names.index("joint_"+joint))):
+                raise ValueError("Mismatched anatomical joint.")
+            start = stop
+        if start != len(p):
+            raise ValueError("Incomplete anatomy bindings.")
+
+
+def verify_skinned_glb(glb_path: Path, *, anatomy_bindings=None) -> Dict[str, Any]:
     """Parse GLB and verify genuine skinning, morph targets, weights, joints, and animation clip."""
-    gltf_json, _ = _read_glb(glb_path)
+    gltf_json, binary = _read_glb(glb_path)
+    if anatomy_bindings is not None:
+        _validate_anatomy(gltf_json, binary, anatomy_bindings)
     skins = gltf_json.get("skins", [])
     animations = gltf_json.get("animations", [])
     has_joints_attr = False

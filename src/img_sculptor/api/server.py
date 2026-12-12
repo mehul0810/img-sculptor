@@ -129,6 +129,8 @@ async def generate(
     quality: QualityProfile = Form(QualityProfile.HIGH),
     render_backend: RenderBackend = Form(RenderBackend.AUTO),
     mode: GeneratorMode = Form(GeneratorMode.AUTO),
+    simulate: bool = Form(False),
+    atlas_anatomy: bool = Form(False),
     height_cm: float | None = Form(None, ge=120, le=220),
     muscle_mass: float | None = Form(None, ge=0, le=1),
     body_fat: float | None = Form(None, ge=0.05, le=0.45),
@@ -143,7 +145,11 @@ async def generate(
     side: UploadFile | None = File(None),
     back: UploadFile | None = File(None),
     held_out: UploadFile | None = File(None),
+    face_front: UploadFile | None = File(None),
+    face_side: UploadFile | None = File(None),
 ):
+    if simulate and mode == GeneratorMode.MANNEQUIN:
+        raise HTTPException(422, detail="Clothing dynamics require auto or clothed mode.")
     if mode == GeneratorMode.MANNEQUIN and (skin_template or skin_seed is not None or face_resolution):
         raise HTTPException(422, detail="Dedicated face options require auto or clothed mode.")
     job_id = uuid.uuid4().hex
@@ -158,14 +164,22 @@ async def generate(
     with tempfile.TemporaryDirectory(prefix="img-sculptor-upload-") as directory:
         views = {}
         remaining = MAX_UPLOAD_BYTES
-        for name, upload in (("front", front or image), ("side", side), ("back", back), ("three_quarter", held_out)):
+        face_views = {}
+        uploads = (("front", front or image), ("side", side), ("back", back),
+                   ("three_quarter", held_out), ("face_front", face_front), ("face_side", face_side))
+        for name, upload in uploads:
             if upload is not None:
-                views[name], written = await _save_upload(Path(directory), name, upload, remaining)
+                path, written = await _save_upload(Path(directory), name, upload, remaining)
                 remaining -= written
+                if name.startswith("face_"):
+                    face_views[name.removeprefix("face_")] = path
+                else:
+                    views[name] = path
         try:
             manifest = await run_in_threadpool(
-                create_asset, prompt, OUTPUTS_DIR / job_id, views=views, quality=quality,
+                create_asset, prompt, OUTPUTS_DIR / job_id, views=views, face_views=face_views, quality=quality,
                 explicit_overrides=overrides, render_backend=render_backend, mode=mode,
+                simulate=simulate, atlas_anatomy=atlas_anatomy,
             )
         except (ValueError, FileNotFoundError) as exc:
             raise HTTPException(422, detail=str(exc)) from exc

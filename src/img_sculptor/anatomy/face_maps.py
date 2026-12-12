@@ -4,7 +4,7 @@ from __future__ import annotations
 from importlib.resources import files
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 from scipy.ndimage import distance_transform_edt, gaussian_filter, map_coordinates
 
 from img_sculptor.anatomy.head import _template
@@ -13,6 +13,67 @@ from img_sculptor.anatomy.materials import _skin_base_rgb
 
 def _bump(x, y, cx, cy, sx, sy):
     return np.exp(-((x-cx)/sx)**2 - ((y-cy)/sy)**2)
+
+
+def _lip_fields(x, y, fine, broad):
+    """Approximate vermilion regions in the hm08 face chart.
+
+    The upper and lower visible lip loops occupy different chart bands,
+    separated by the folded inner mouth. Masks vanish outside the mouth so
+    their treatment cannot affect cheeks or chin.
+    """
+    u = np.abs(x)
+    width = np.clip((40-u)/7, 0, 1)
+    # The peaks follow the upper lip bow and the lower lip's curved outline.
+    upper_center = 410.0 + 2.8*(u/35)**2 - 1.3*np.exp(-((u-10)/7)**2)
+    lower_center = 441.0 - 3.5*(u/35)**2
+    upper = width*np.exp(-((y-upper_center)/5.6)**2)
+    lower = width*np.exp(-((y-lower_center)/6.8)**2)
+    in_bounds = np.clip((y-397)/3, 0, 1)*np.clip((452-y)/3, 0, 1)
+    upper *= in_bounds
+    lower *= in_bounds
+    # Short irregular folds fan out from the opening, with a finer second scale.
+    phase = x*(1.68 + .009*(y-425)) + .68*np.sin(x*.47) + .75*fine
+    creases = (np.sin(phase) + .42*np.sin(2.13*phase + .5*broad)) / 1.42
+    return upper, lower, creases*(upper+lower)
+
+
+def _folds(x, y, age, fine, broad):
+    """Tapered lid folds, outer canthal lines and nasolabial furrows in UV space."""
+    u = np.abs(x)
+    noise = .24*fine + .48*broad
+    outside = _bump(u, y, 109, 287, 17, 15)
+    fan = sum(np.exp(-((y-284-slope*(u-89)+noise)/.94)**2)
+              for slope in (-.36, .045, .48))
+    arc = 306 - .011*(u-69)**2 - .12*(u-69)
+    lid = np.exp(-((y-arc+.55*noise)/1.45)**2)*np.exp(-((u-69)/21)**4)
+    curve = 29+.51*(y-367)-.003*(y-367)**2
+    fold = np.exp(-((u-curve+noise)/2.3)**2-((y-395)/28)**2)
+    return (.25+.75*age)*(.68*outside*fan + lid + .78*fold)
+
+
+def _facial_relief(x, y, age, fine, broad):
+    """Shallow age-dependent orbital and perioral contours in face-chart units.
+
+    The features are synthetic and intentionally fade at the lid opening and
+    lip seam. Noise perturbs each curve instead of adding parallel stripes.
+    """
+    u = np.abs(x)
+    variation = .30*broad + .15*fine
+    lid_band = np.clip((u-47)/7, 0, 1)*np.clip((97-u)/8, 0, 1)
+    upper = 265. - .010*(u-69)**2 - .035*(u-69)
+    crease = lid_band*np.exp(-((y-upper+variation)/2.0)**2)
+    # Very shallow trough below the eyelid merges into the cheek.
+    under = 313. + .012*(u-64)**2 + .05*(u-64)
+    trough = np.exp(-((y-under+variation)/2.8)**2-((u-67)/30)**4)
+    # The fold curves around the nose and fades before the lip corner.
+    fold_x = 30+.48*(y-367)-.0028*(y-367)**2
+    nasolabial = np.exp(-((u-fold_x+variation)/2.4)**2-((y-391)/26)**4)
+    # Short mouth-corner depression, fading over the lower cheek.
+    corner = np.exp(-((u-45+variation)/3.0)**2-((y-443)/12)**4)
+    strength = .25+.75*np.clip(age,0,1)
+    indent = strength*(.55*crease + .35*trough + .48*nasolabial + .25*corner)
+    return indent
 
 
 def _relief_tile(size):
@@ -69,11 +130,11 @@ def _brow_image(size, seed):
     rng = np.random.default_rng(seed)
     scale_x, scale_y = size / 700, size / 576
     for side in (-1, 1):
-        for _ in range(850):
+        for _ in range(1050):
             q = rng.beta(1.4, 1.4)*1.9-.95
             x = 76+53*q
-            y = 249-10*(1-q*q)-4*q + rng.normal(0, 2.0)
-            length = rng.uniform(4., 12.)*(.5+.5*(1-abs(q)))
+            y = 249-10*(1-q*q)-4*q + rng.normal(0, 2.3)
+            length = rng.uniform(3., 13.)*(.5+.5*(1-abs(q)))
             direction = rng.uniform(.18, .50) + .21*q
             curve = rng.uniform(-.12, .12)
             strength = int(rng.uniform(95, 240)*(1-.35*abs(q)))
@@ -102,6 +163,30 @@ def _freckle_image(size, seed):
         cx, cy = cx*size/700, cy*size/576
         draw.ellipse((cx-rx, cy-ry, cx+rx, cy+ry), fill=int(rng.uniform(25, 90)))
     return image
+
+
+def _vessel_image(seed):
+    """Sparse, faint branching color variations in the cheek chart."""
+    image = Image.new("L", (1400, 1152))
+    draw = ImageDraw.Draw(image)
+    rng = np.random.default_rng(seed)
+    for side in (-1, 1):
+        for _ in range(13):
+            x = 350 + side*rng.uniform(53, 130)
+            y = rng.uniform(326, 372)
+            angle = rng.uniform(-1.4, 1.4)
+            length = rng.uniform(4., 14.)
+            wobble = rng.uniform(-.3, .3)
+            curve = []
+            for t in np.linspace(0, 1, 9):
+                curve.append((2*(x+side*(length*t*np.cos(angle)+wobble*length*t*t)),
+                              2*(y+length*t*np.sin(angle)+1.1*np.sin(4*t+angle))))
+            intensity = int(rng.uniform(16, 37))
+            draw.line(curve, fill=intensity, width=2)
+            branch = curve[4]
+            draw.line((branch, (branch[0]+side*length*.5, branch[1]+rng.uniform(-5, 5))),
+                      fill=max(1, intensity//2), width=1)
+    return image.filter(ImageFilter.GaussianBlur(1.25))
 
 
 def _resize_strip(image, size, first, last):
@@ -141,8 +226,10 @@ def generate_face_maps(genome, size=4096, seed=42, template="auto", *, pigment_s
     coarse = _noise_image(seed+1, 64, .8)
     fine = _noise_image(seed+2, 512, .6)
     blotches = _noise_image(seed+3, 160, 1.0)
+    mottling = _noise_image(seed+8, 256, .7)
     brows = _brow_image(size, seed+4)
     freckles = _freckle_image(size, seed+5)
+    vessels = _vessel_image(seed+7)
 
     output = {k: Image.new(mode, (size, size)) for k, mode in (
         ("albedo", "RGB"), ("normal", "RGB"), ("roughness", "L"),
@@ -162,12 +249,14 @@ def generate_face_maps(genome, size=4096, seed=42, template="auto", *, pigment_s
         c = (_resize_strip(coarse, size, lo, hi)-128)/24
         f = (_resize_strip(fine, size, lo, hi)-128)/24
         b = (_resize_strip(blotches, size, lo, hi)-128)/24
+        m = (_resize_strip(mottling, size, lo, hi)-128)/24
         pore = 0.
         if pores is not None:
             sites = (_resize_strip(pores, size, lo, hi)-128)/112
             pore = .42*sites + .50*_skin_relief(relief, signed_x, y, phase)
         brow = np.asarray(brows.crop((0, lo, size, hi)), dtype=np.float32)/255
         freckles_part = np.asarray(freckles.crop((0, lo, size, hi)), dtype=np.float32)/255
+        vessel = _resize_strip(vessels, size, lo, hi)/255
 
         nose = _bump(x,y,0,340,42,75)
         cheek = _bump(x,y,110,340,65,67)
@@ -184,8 +273,13 @@ def generate_face_maps(genome, size=4096, seed=42, template="auto", *, pigment_s
         wrinkle += .028*fine_crease*_bump(x,y,110,340,70,55)*skin_area
         micro_lines = np.sin(y*1.7 + signed_x*.31 + f*.8)*np.sin(signed_x*.12 + b*.7)
         wrinkle += .013*micro_lines*skin_area
-        lip_lines = np.sin(signed_x*1.65 + f*.9)*_bump(x,y,0,420,40,18)
-        wrinkle += .014*lip_lines
+        lip_upper, lip_lower, lip_lines = _lip_fields(signed_x, y, f, b)
+        lip_surface = np.clip(lip_upper+lip_lower, 0, 1)
+        wrinkle += .145*lip_lines
+        folds = _folds(signed_x, y, age, f, b)
+        wrinkle -= .14*folds
+        facial_relief = _facial_relief(signed_x, y, age, f, b)
+        wrinkle -= .065*facial_relief
         pore_strength = np.clip(.72 + .16*f + .07*b, .3, 1.1)
         height = np.clip(pore*density*.38*pore_strength*float(genome.pore_detail) + wrinkle, -.9, .9)
         dy, dx = np.gradient(height)
@@ -194,19 +288,32 @@ def generate_face_maps(genome, size=4096, seed=42, template="auto", *, pigment_s
         normal = np.stack((-dx, -dy, np.ones((h,size), dtype=np.float32)), axis=-1)
         normal /= np.maximum(np.linalg.norm(normal, axis=-1, keepdims=True), 1e-8)
 
-        mel = np.clip(.25 + .48*float(genome.skin_melanin) + .035*c + .014*b, 0, 1)
-        hemo = np.clip(.35 + .12*cheek + .06*nose + .05*chin + .025*c, 0, 1)
+        mel = np.clip(.25 + .48*float(genome.skin_melanin) + .035*c + .014*b
+                      + .008*m*skin_area, 0, 1)
+        hemo = np.clip(.35 + .12*cheek + .06*nose + .05*chin + .025*c
+                       + .09*vessel*skin_area, 0, 1)
         marks = np.clip((b-1.35)*.18, 0, .35)*skin_area
-        pigment = np.clip(.42 + .055*c + .025*f + marks + .55*freckles_part*skin_area, 0, 1)
+        pigment = np.clip(.42 + .055*c + .025*f + .014*m*skin_area
+                          + marks + .55*freckles_part*skin_area, 0, 1)
         fade = np.clip((326-x)/45, 0, 1)*np.clip((548-y)/44, 0, 1)
         color = skin + (src * (skin / [231,194,169]) - skin)*fade[...,None]
         color += (c*2.0+f*1.8+b*1.2)[...,None]*[1.0,.76,.65]
         color += (hemo-.35)[...,None]*[18,-2,-4]
+        # The faint color network stays in the albedo and relative blood
+        # field. It is a synthetic prior, not recovered from the reference.
+        color += (vessel*skin_area)[...,None]*[11,-11,-9]
         color -= (mel-(.25+.48*float(genome.skin_melanin)))[...,None]*[14,10,7]
         color -= (pigment-.42)[...,None]*[8,5,3]
         color -= marks[...,None]*[23,20,18]
         color -= (freckles_part*skin_area)[...,None]*[50,38,28]
-        color += lip_lines[...,None]*[1.7,.65,.5]
+        # Blend the template pigment gently toward a skin-dependent lip
+        # tone. Fine, uneven creases add variation without a lipstick edge.
+        lip_target = skin*[.98, .83, .82] + [2., 0., 0.]
+        lip_mix = .32*lip_surface
+        color = color*(1-lip_mix[...,None]) + lip_mix[...,None]*lip_target
+        color += lip_lines[...,None]*[7.5,5.0,4.5]
+        color -= folds[...,None]*[10,12,11]
+        color -= facial_relief[...,None]*[6,6,5]
         # Keep the same landmark treatment as the original head painter.
         # The source bitmap includes eyes and an open mouth, while the
         # model uses separate eye geometry and a narrow oral opening.
@@ -217,8 +324,8 @@ def generate_face_maps(genome, size=4096, seed=42, template="auto", *, pigment_s
             (0,421,50,18,(-4,-6,-8)), (0,472,34,15,(-10,-11,-9)),
         ):
             color += _bump(x,y,cx,cy,sx,sy)[...,None]*tint
-        mouth_line = np.exp(-((y-427)/9)**2 - (x/40)**4)
-        color *= 1-.62*mouth_line[...,None]
+        mouth_line = np.exp(-((y-427)/6)**2 - (x/37)**4)
+        color *= 1-.34*mouth_line[...,None]
         # Follow the external hm08 lid UVs. The inner corner and the moist
         # lower rim have a warmer tint and a tighter reflection than skin.
         lid = np.clip((x-45)/6, 0, 1)*np.clip((94-x)/7, 0, 1)
@@ -236,8 +343,9 @@ def generate_face_maps(genome, size=4096, seed=42, template="auto", *, pigment_s
         brow_base *= np.clip((1-abs(q))*5,0,1)*.65
         color = color*(1-brow_base[...,None]) + brow_base[...,None]*[32,22,19]
         color = color*(1-brow[...,None]*.70) + brow[...,None]*.70*[38,25,20]
-        rough = np.clip(.53 + .021*c + .016*f -.10*nose -.07*mouth + .025*cheek
-                        - .035*pore*density*float(genome.pore_detail) + .008*lip_lines
+        rough = np.clip(.53 + .021*c + .016*f + .006*m*skin_area -.10*nose -.07*mouth + .025*cheek
+                        - .035*pore*density*float(genome.pore_detail) + .014*lip_lines
+                        - .08*lip_surface - .035*lip_lower + .032*folds
                         - .22*tear - .19*waterline, .18, .78)
 
         take = slice(first-lo, last-lo)

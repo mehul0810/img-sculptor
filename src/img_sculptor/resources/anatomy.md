@@ -32,3 +32,32 @@ Rebuilding the sample requires the locked Python packages and `OpenEXR==3.4.8` i
 ```sh
 python tools/prepare_skin_relief.py /path/to/Skin_Height.1001.exr src/img_sculptor/resources/skin_relief.npz
 ```
+
+## Face shape
+
+`face_identity.npz` contains a resampled, symmetric approximation to the first 32 principal components from [ICT Face Model Light](https://github.com/USC-ICT/ICT-FaceKit/tree/da5f95a607f5e6b37755b38d3385d7f2853732e5). The data is credited to USC Institute for Creative Technologies under the [MIT license](ICT-FaceKit-LICENSE.md). The original components derive from registered scans. The transfer fits a smooth neutral landmark map and averages both sides of the face. This changes the modes and does not preserve the statistical distribution of the original model. The resulting chart drives the existing hm08 mesh and its attachments.
+
+To reproduce the transfer, collect `vertex_indices.json`, `generic_neutral_mesh.obj` and `identity000.obj` through `identity031.obj` from that revision in one local folder. The preparation script checks a digest over the ordered source file hashes before processing. Generation uses the packaged chart directly.
+
+```sh
+python tools/prepare_identity.py /path/to/inputs src/img_sculptor/resources/face_identity.npz
+```
+
+## Procedural body layers
+
+The internal layers are generated from joint landmarks. The [OpenStax overview of the skeleton](https://openstax.org/books/biology/pages/38-1-types-of-skeletal-systems) and [thoracic cage description](https://openstax.org/books/anatomy-and-physiology/pages/7-chapter-review) inform the regional layout. The spine uses five lumbar, twelve thoracic and seven cervical guides. Each of the twelve rib pairs follows an arc. The jaw, pelvic wings, shoulder girdle, paired long bones and digits are simplified. The shapes are modeling guides and omit structures such as individual wrist bones, cartilage and ligaments.
+
+The walk uses approximate mass fractions and limb center locations from [Winter, Table 4.1](https://www.kinovea.org/tools/references/2009%20-%20Winter%20-%20Table%204.1%20-%20Anthropometric%20data.pdf). The forearm and hand share a segment. The head, trunk and foot center locations are generator choices. Stature sets a reference mass. Neither the distribution nor the forces are measurements of a reference subject. The solver uses the resulting 14 point masses to correct lateral tracking during a prescribed stride. Net force estimates neglect segment spin, and the muscle responses are illustrative. This is an animation model with no clinical or diagnostic use.
+
+## Atlas option
+
+The optional atlas uses 15 [BoneHub CT meshes](https://huggingface.co/datasets/BoneHub/visible-human-3d-models) and 11 [Rajagopal muscle paths](https://github.com/keenon/nimblephysics/blob/c405b056fc35068027e03e0c384e84e12870b475/python/nimblephysics/models/rajagopal_data/Rajagopal2015.osim) per leg. See [source credits and adaptation terms](Atlas-NOTICE.md). The CT meshes come from one adult template. The generator scales the skull and jaw together, mirrors the paired bones and repeats C4, T6 and L3 along the three spinal regions. Ribs, hands, feet and remaining structures retain procedural guides. Atlas mode replaces the default wrist and hindfoot blocks with eight carpal and seven tarsal guides per side. Their individual shapes are schematic and they share the existing wrist and ankle joints.
+
+Resting muscle paths use approximate joint frames. The guide sections stop near their owning joint and scale transverse offsets to fit the limb. Widths, volumes and contractions are authored estimates. Paths omit wrapping, sliding attachments and the underlying OpenSim model. The registration may intersect the oral cavity or other internal surfaces. It cannot establish an individual's anatomy.
+
+To prepare the data again, use the pinned revisions in the notice and a separate build environment with the project's locked dependencies and `fast-simplification==0.1.13`. Normal generation needs no download or preparation tools.
+
+```sh
+python tools/prepare_bones.py /path/to/CT/Mesh/02_Female src/img_sculptor/resources/atlas_bones.npz
+python tools/prepare_paths.py /path/to/Rajagopal2015.osim src/img_sculptor/anatomy/muscle_paths.py
+```

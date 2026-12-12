@@ -12,7 +12,7 @@ from PIL import Image
 from img_sculptor.pipeline.glb_skinner import _read_accessor, _read_glb
 
 
-def inspect_surface_materials(path: Path, *, expected_face_size=None) -> dict:
+def inspect_surface_materials(path: Path, *, expected_face_size=None, motion_rig=None) -> dict:
     """Check the native atlas contract. This does not assess visual quality or seam correctness."""
     errors = []
     result = {"ok": False, "errors": errors, "embedded_textures": {}, "eye_uv_ranges": {}}
@@ -25,6 +25,9 @@ def inspect_surface_materials(path: Path, *, expected_face_size=None) -> dict:
         if not skin or not eyes:
             raise ValueError("Skin or eye mesh has no primitives")
         extras = surface.get("extras", {})
+        if motion_rig is not None:
+            from img_sculptor.pipeline.motion import check_clip
+            result["secondary_motion_mm"] = check_clip(doc, binary, surface, motion_rig)
         resolution = extras.get("face_resolution")
         if expected_face_size is not None and expected_face_size != resolution:
             raise ValueError("GLB face resolution differs from the rig.")
@@ -33,7 +36,8 @@ def inspect_surface_materials(path: Path, *, expected_face_size=None) -> dict:
                 raise ValueError("Invalid dedicated face resolution or primitive count.")
             body, head = skin
             if (body["attributes"] != head["attributes"] or body["targets"] != head["targets"]
-                    or len(body["targets"]) != 4 or body["material"] == head["material"]
+                    or (motion_rig is None and len(body["targets"]) != 4)
+                    or body["material"] == head["material"]
                     or not {"JOINTS_0", "WEIGHTS_0"} <= body["attributes"].keys()):
                 raise ValueError("Face and body must share the rig and expression targets.")
             first, end = extras["face_range"]

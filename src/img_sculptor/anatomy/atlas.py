@@ -50,7 +50,7 @@ def generate_clothed_textures(genome, clothing, size=512, seed=42):
         "skin": (skin, .52, 0, .07),
         "brow": (hair*.83, .62, 0, .06),
         "lip": (skin*[.88, .63, .66], .42, 0, .05),
-        "crease": (skin*[.23, .15, .14], .73, 0, 0),
+        "crease": (skin*[.35, .16, .17], .82, 0, 0),
         "hair": (hair, .46, 0, .16),
         "shell": (coat, .73, 0, .16),
         "pocket": (coat*.65, .79, 0, .13),
@@ -107,10 +107,10 @@ def generate_clothed_textures(genome, clothing, size=512, seed=42):
                 # The first UV row lies at the hairline and at the bases of
                 # the swept locks. A narrow mottled transition lets some
                 # scalp color show through the dense root area.
-                roots = np.clip((row/width-.89)/.10, 0, 1)
-                roots *= np.clip(.46 + .07*broad, .25, .60)
-                roots *= np.clip(.52 + .32*np.sin(phase*.93)
-                                 + .18*np.sin(phase*.37 + row*.012), 0, 1)
+                roots = np.clip((row/width-.875)/.077, 0, 1)**1.8
+                roots *= np.clip(.86 + .11*broad, .48, .96)
+                roots *= np.clip(.78 + .32*np.sin(phase*.93)
+                                 + .21*np.sin(phase*.37 + row*.012), 0, 1)
                 color = color*(1-roots[..., None]) + skin*roots[..., None]
             albedo[tile] = np.clip(color, 0, 255)
             dy, dx = np.gradient(relief * strength)

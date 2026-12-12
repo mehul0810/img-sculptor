@@ -71,11 +71,54 @@ def _skin_chart(bounds):
     return face | skin
 
 
+def _hair_directions(vertices, triangles, uv, bounds):
+    """Return the longitudinal fiber axis for each native hair triangle."""
+    if bounds is None:
+        return None
+    hair = np.all(bounds == [.5, .25, .75, .5], axis=1)
+    if not hair.any():
+        return None
+    p = vertices[triangles[hair]]
+    chart = uv[hair]
+    # On the cap use the derivative along V at fixed U. A tapered tube
+    # has constant U, so its longitudinal edges come from V differences.
+    du = chart[:, 1:, 0] - chart[:, :1, 0]
+    edge = p[:, 1:] - p[:, :1]
+    axis = edge[:, 1]*du[:, :1] - edge[:, 0]*du[:, 1:]
+    tube = np.all(du == 0., axis=1)
+    height = chart[tube, :, 1]
+    axis[tube] = np.einsum("ij,ijk->ik", height-height.mean(axis=1, keepdims=True), p[tube])
+    directions = np.zeros((len(triangles), 3), dtype=np.float32)
+    directions[hair] = axis/np.maximum(np.linalg.norm(axis, axis=1, keepdims=True), 1e-10)
+    return directions
+
+
+def _hair_light(specular, axes, normal, roughness, lighting):
+    """Approximate cylindrical reflection along the swept strands and scalp."""
+    use = np.any(axes, axis=1)
+    if not use.any():
+        return
+    fiber = axes[use]
+    key, fill, key_power, fill_power, _ = _LIGHTING[lighting]
+    sheen = np.zeros(len(fiber))
+    for light, power in ((key, key_power), (fill, fill_power)):
+        light = np.asarray(light)/np.linalg.norm(light)
+        half = light + [0., 0., 1.]
+        half /= np.linalg.norm(half)
+        spread = .045+.23*roughness[use]
+        grazing = np.exp(-.5*((fiber @ half)/spread)**2)
+        facing = np.clip(normal[use] @ light, 0, 1)
+        sheen += power*grazing*(.22+.78*facing)
+    # Keep a small part of the surface gloss to break up the highlight.
+    specular[use] = .28*specular[use] + sheen[:, None]*[.064, .058, .052]
+
+
 # Camera-space directions and relative intensities. These are deliberately
 # fixed so a material can be compared across the three lighting conditions.
 _LIGHTING = {
+    "portrait": ((.66, .49, .57), (-.71, .23, .49), 1.02, .135, .135),
     "studio": ((.45, .55, .7), (-.6, .25, .5), .53, .19, .33),
-    "sun": ((.7, .65, .48), (-.5, .25, .3), .88, .08, .18),
+    "sun": ((.7, .38, .64), (-.5, .25, .3), .88, .08, .18),
     "grazing": ((.98, .12, .16), (-.4, .22, .55), .82, .12, .22),
 }
 
@@ -93,6 +136,8 @@ def _corneal_light(norm, rough, lighting):
         u, v = reflection @ side, reflection @ up
         if lighting == "sun" and i == 0:
             spot = 1.9*np.exp(-(u*u + v*v) / .0035)
+        elif lighting == "portrait" and i == 0:
+            spot = 1.45*np.exp(-((u/.158)**4 + (v/.115)**4))
         else:
             spot = np.exp(-((u/.105)**4 + (v/.069)**4))
         # Preserve a subtle broader wet sheen below the sharp highlight.
@@ -121,6 +166,11 @@ def _shade_components(color, norm, rough, metal, skin=None, lighting="studio"):
                       + fill_power*np.maximum(fill_dot, 0)
                       + .08*np.maximum(norm @ overhead, 0))
     diffuse = color * (1-metal[:, None]) * diffuse_factor[:, None]
+    if lighting == "portrait":
+        # A cool strip behind the far shoulder separates the silhouette.
+        # Only normals facing the strip receive its light.
+        edge = np.maximum(norm @ [-.81, .46, -.36], 0)**2
+        diffuse += color * (1-metal[:, None]) * edge[:, None] * [.52, .65, .84]
     if skin is not None and np.any(skin):
         wrap = np.maximum((key_dot + .24) / 1.24, 0) - np.maximum(key_dot, 0)
         diffuse[skin] += color[skin] * .25 * wrap[skin, None] * [1., .62, .45]
@@ -154,6 +204,8 @@ def _shade_components(color, norm, rough, metal, skin=None, lighting="studio"):
             specular = f0*legacy[:, None]
         else:
             specular[~skin] = f0[~skin]*legacy[~skin, None]
+    if lighting == "portrait":
+        specular += edge[:, None] * f0 * [.65, .85, 1.1]
     if skin is not None and np.any(skin):
         # A grazing rim suggests very fine vellus hair. The tint is purposely
         # subdued and only affects marked skin, never neighboring garments.
@@ -168,12 +220,49 @@ def _shade_surface(color, norm, rough, metal, skin=None, lighting="studio"):
     return np.clip(diffuse + specular, 0, 1)
 
 
-def _diffuse_skin(result, skin_mask, depth, pixels_per_meter, strength, *, linear=False):
-    """Approximate short-range transport within visible skin in linear light.
+# Variance in mm² and RGB weights from d'Eon & Luebke, GPU Gems 3,
+# chapter 14, figure 14-13. Each channel integrates to one. This is a
+# generic profile, not a measurement of the subject's optical properties.
+_SKIN_PROFILE = (
+    (.0064, (.233, .455, .649)),
+    (.0484, (.100, .336, .344)),
+    (.187,  (.118, .198, .000)),
+    (.567,  (.113, .007, .007)),
+    (1.99,  (.358, .004, .000)),
+    (7.41,  (.078, .000, .000)),
+)
 
-    The two normalized kernels radiate over a wider radius for red. Limit
-    blending near the silhouette and depth discontinuities to keep separate
-    surfaces and the eyes out of the calculation.
+
+def _diffusion_taps(sigma):
+    """Group a discrete Gaussian into at most six distances per side."""
+    radii = np.arange(1, max(1, round(3*sigma))+1)
+    weights = np.exp(-.5*(radii/sigma)**2)
+    weights /= 1 + 2*weights.sum()
+    for group in np.array_split(np.arange(len(radii)), min(6, len(radii))):
+        mass = weights[group].sum()
+        yield round(float(weights[group] @ radii[group] / mass)), float(mass)
+
+
+def _scatter_axis(light, runs, taps, axis):
+    """Exchange equal energy in each direction along continuous strips of skin."""
+    light = np.swapaxes(light, 0, axis)
+    runs = np.swapaxes(runs, 0, axis)
+    output = light.copy(order="K")
+    for distance, weight in taps:
+        transfer = light[distance:] - light[:-distance]
+        transfer *= weight
+        transfer[runs[distance:] != runs[:-distance]] = 0
+        output[:-distance] += transfer
+        output[distance:] -= transfer
+    return np.swapaxes(output, 0, axis)
+
+
+def _diffuse_skin(result, skin_mask, depth, pixels_per_meter, strength, *, linear=False):
+    """Approximate multilayer diffusion on visible skin, before adding gloss.
+
+    A shallow pass feeds a deeper, red-weighted pass. Each layer exchanges
+    energy only within continuous regions. A run ends at any material gap or depth jump,
+    so even the widest lobe cannot skip across an eye or a silhouette.
     """
     if not np.any(skin_mask) or strength <= 0:
         return
@@ -182,19 +271,40 @@ def _diffuse_skin(result, skin_mask, depth, pixels_per_meter, strength, *, linea
     mask = skin_mask[area]
     rgb = result[area]
     color = rgb.copy() if linear else np.where(rgb <= .04045, rgb/12.92, ((rgb+.055)/1.055)**2.4)
-    base = color.copy()
     z = depth[area]
-    for radius, amount in ((.00065, [.23,.19,.15]), (.0021, [.24,.09,.04])):
-        sigma = min(8., radius*pixels_per_meter)
-        if sigma < .42:
-            continue
-        density = gaussian_filter(mask.astype(np.float32), sigma)
-        local_z = gaussian_filter(np.where(mask, z, 0.), sigma) / np.maximum(density,.01)
-        weight = strength * density * np.exp(-((z-local_z)/.002)**2)
-        for channel, gain in enumerate(amount):
-            diffuse = gaussian_filter(np.where(mask, base[:,:,channel], 0.), sigma)
-            diffuse /= np.maximum(density, .01)
-            color[:,:,channel] += gain*weight*(diffuse-base[:,:,channel])
+    runs = []
+    for axis in (0, 1):
+        breaks = ~mask
+        # Always break on both sides of a non-skin pixel. Limit depth
+        # change to 1.5 mm or a steep continuous slope at low resolution.
+        gap = np.abs(np.diff(z, axis=axis)) > max(.0015, 3/max(pixels_per_meter, 1))
+        if axis == 0:
+            breaks[1:] |= ~mask[:-1] | gap
+        else:
+            breaks[:, 1:] |= ~mask[:, :-1] | gap
+        runs.append(np.cumsum(breaks, axis=axis, dtype=np.int32))
+    # Split the fitted lobe weights into superficial and deep paths.
+    # Light returning from the deeper layer traverses the superficial
+    # layer too. Normalize the superficial mix per channel so that a
+    # uniform field and the energy in a pin light are both preserved.
+    shallow = _SKIN_PROFILE[:3]
+    fraction = np.sum([weight for _, weight in shallow], axis=0).astype(color.dtype)
+    outer = color.copy()
+    for variance, amount in shallow:
+        sigma = np.sqrt(variance)*pixels_per_meter*.001
+        if sigma >= .42:
+            taps = list(_diffusion_taps(min(sigma, 48.)))
+            scattered = _scatter_axis(color, runs[1], taps, 1)
+            scattered = _scatter_axis(scattered, runs[0], taps, 0)
+            outer += (np.asarray(amount, dtype=color.dtype)/fraction)*(scattered-color)
+    color += strength*(outer-color)
+    for variance, amount in _SKIN_PROFILE[3:]:
+        sigma = np.sqrt(variance)*pixels_per_meter*.001
+        if sigma >= .42:
+            taps = list(_diffusion_taps(min(sigma, 48.)))
+            scattered = _scatter_axis(outer, runs[1], taps, 1)
+            scattered = _scatter_axis(scattered, runs[0], taps, 0)
+            color += (np.asarray(amount, dtype=color.dtype)*strength)*(scattered-outer)
     result[area][mask] = color[mask] if linear else np.where(
         color[mask] <= .0031308, color[mask]*12.92, 1.055*color[mask]**(1/2.4)-.055)
 
@@ -277,15 +387,22 @@ def _lid_contact(diffuse, specular, eyes, pixels_per_meter):
     width = float(np.clip(.00016*pixels_per_meter, .6, 4.))
     edge = gaussian_filter(aperture, width, order=(1, 0), mode="constant") * width
     wet = np.maximum(-edge, 0.) * np.clip(-3*slope, 0., 1.)
-    specular[area][visible] += .32*wet[visible, None]
+    # The narrow seam beneath the lid receives less incident light than
+    # the rest of the sclera. Fade the tear highlight at the canthi.
+    distance = distance_transform_edt(np.pad(visible, 1))[1:-1, 1:-1]
+    contact = np.exp(-distance/max(.00038*pixels_per_meter, .8))
+    diffuse[area][visible] *= 1-contact[visible, None]*[.25, .48, .51]
+    specular[area][visible] += (.38*wet*np.clip(2*coverage, 0, 1))[visible, None]
 
 
 def render(meshes, base_rgb, yaw, resolution, albedo=None, portrait=False, _portrait_sampled=False,
-           *, lighting="studio", closeup=False):
+           *, lighting="studio", closeup=False, framing_vertices=None):
     if lighting not in _LIGHTING:
         raise ValueError(f"Unknown lighting preset: {lighting}")
     if closeup and not portrait:
         raise ValueError("A close-up requires portrait=True.")
+    if closeup not in (False, True, "mouth"):
+        raise ValueError("Choose a facial close-up or mouth detail.")
     (w, h) = resolution
     if portrait and not _portrait_sampled:
         # Resolve subpixel hair strands on close-ups without multiplying the
@@ -293,11 +410,12 @@ def render(meshes, base_rgb, yaw, resolution, albedo=None, portrait=False, _port
         samples = 2 if closeup else 1.5
         size = (max(1, round(w * samples)), max(1, round(h * samples)))
         high = render(meshes, base_rgb, yaw, size, albedo, portrait=True, _portrait_sampled=True,
-                      lighting=lighting, closeup=closeup)
+                      lighting=lighting, closeup=closeup, framing_vertices=framing_vertices)
         return high.resize((w, h), Image.Resampling.LANCZOS)
     a = np.deg2rad(yaw)
     rot = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
-    primary = np.asarray(meshes[0].vertices) @ rot.T
+    # Keep a fixed camera across a clip by supplying the same reference each frame.
+    primary = np.asarray(meshes[0].vertices if framing_vertices is None else framing_vertices) @ rot.T
     (lo, hi) = (primary.min(axis=0), primary.max(axis=0))
     span = max(0.0001, hi[1] - lo[1])
     center = (lo + hi) * 0.5
@@ -315,7 +433,14 @@ def render(meshes, base_rgb, yaw, resolution, albedo=None, portrait=False, _port
         focal *= 3.7 * (8 if closeup else 1)
     (yy, xx) = np.mgrid[:h, :w]
     bg = 0.52 + 0.1 * (1 - yy / max(1, h - 1))
-    result = np.stack([bg * 0.98, bg * 0.99, bg], axis=-1)
+    if lighting == "portrait":
+        # A softly lit sweep behind the shoulders. Only uncovered pixels
+        # receive the backdrop, keeping the color of the asset independent.
+        radius = ((xx/w-.37)/.76)**2 + ((yy/h-.46)/.78)**2
+        bg = .16 + .29*np.exp(-radius*1.7)
+        result = np.stack([bg*.86, bg*.95, bg], axis=-1)
+    else:
+        result = np.stack([bg * 0.98, bg * 0.99, bg], axis=-1)
     background = result.copy()
     depth = np.full((h, w), -np.inf)
     diffuse_buffer = np.zeros((h, w, 3), dtype=np.float32)
@@ -334,7 +459,8 @@ def render(meshes, base_rgb, yaw, resolution, albedo=None, portrait=False, _port
         inv = 1 / dz
         xy = np.column_stack(((v[:, 0] - center[0]) * focal * inv + w * 0.5, h * 0.5 - (v[:, 1] - center[1]) * focal * inv))
         if closeup:
-            xy += np.array([64., 75.]) * 4 * h / 640
+            offset = (0., -5.) if closeup == "mouth" else (64., 75.)
+            xy += np.array(offset) * 4 * h / 640
         tri = xy[faces]
         lower = np.floor(tri.min(axis=1)).astype(int)
         upper = np.ceil(tri.max(axis=1)).astype(int)
@@ -351,6 +477,7 @@ def render(meshes, base_rgb, yaw, resolution, albedo=None, portrait=False, _port
             face_bounds = None if mesh.metadata.get("face_material") else _chart_bounds(mesh, face_uv)
         else:
             face_uv, face_bounds = None, None
+        fiber_axes = _hair_directions(v, faces, face_uv, face_bounds)
         color_map = albedo if mesh_index == 0 and albedo is not None else getattr(material, 'baseColorTexture', None)
         normal_map = getattr(material, 'normalTexture', None)
         mr_map = getattr(material, 'metallicRoughnessTexture', None)
@@ -444,6 +571,8 @@ def render(meshes, base_rgb, yaw, resolution, albedo=None, portrait=False, _port
                     surface[hit.reshape(surface.shape)] = False if skin is None else skin
                     eye_mask[top:bottom, left:right][hit.reshape(surface.shape)] = mesh_index == 1
                 diffuse, specular = _shade_components(color, norm, rough, metal, skin, lighting)
+                if fiber_axes is not None:
+                    _hair_light(specular, fiber_axes[ids], norm, rough, lighting)
                 if mesh_index == 1:
                     specular += _corneal_light(norm, rough, lighting)[:, None]
                 for surface, light in ((diffuse_buffer, diffuse), (specular_buffer, specular)):
@@ -475,8 +604,9 @@ def render(meshes, base_rgb, yaw, resolution, albedo=None, portrait=False, _port
         projected = max(np.linalg.norm(key[:2]), 1e-8)
         direct_shadow = _directional_occlusion(camera_depth, mask, span, focal / dist * span,
                                                key[:2]/projected, key[2]/projected)
-        diffuse_buffer[mask] *= 1.0 - 0.20 * direct_shadow[mask, None]
-        specular_buffer[mask] *= 1.0 - 0.20 * direct_shadow[mask, None]
+        shadow = (.48 if lighting == "portrait" else .20)*direct_shadow[mask, None]
+        diffuse_buffer[mask] *= 1.0 - shadow
+        specular_buffer[mask] *= 1.0 - shadow
         if portrait:
             _lid_contact(diffuse_buffer, specular_buffer, eye_mask, focal/dist)
             cavity = _skin_occlusion(camera_depth, mask, skin_mask, focal/dist)

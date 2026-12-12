@@ -15,13 +15,13 @@
     },
     "reference_driven_clothed_human": {
       "status": "verified",
-      "description": "Fits the outdoor clothing template using front, side and rear outlines with common deformation for the face, garments, eyes and rig. Bounded eye, lip and nose adjustments use available front and side cues. An anatomical template supplies unobserved details. Garment relaxation uses rest-pose proxy contact.",
+      "description": "Fits the outdoor template to front, side and rear outlines. Front color transitions can adjust the jacket hem. Left or right chest pockets are prompt options. Available front and side cues jointly drive nine bounded facial controls. A sufficient cue set enables a local fit to 32 transferred ICT Face Model Light components. Garment folds and rest-pose contact are procedural. Seven frontal points and up to eight additional cheek and jaw cues refine the fit under weak perspective. High-resolution evidence can adjust relative eye heights.",
       "kind": "procedural_template"
     },
     "layered_human_anatomy": {
       "status": "verified",
-      "kind": "procedural_mannequin_fallback",
-      "description": "Procedural mannequin fallback generating multi-layer anatomy (skeleton, muscles, skin envelope, eyes). Explicitly labeled as a mannequin fallback, not photorealistic neural reconstruction."
+      "kind": "procedural_layers",
+      "description": "Skeletal and muscular guides follow the fitted 20-joint rig. The atlas option adds CT-derived bones and 11 resting muscle paths per leg with bundled CC BY 4.0 and MIT notices. The optional walk includes eight muscle contraction targets. Internal shapes and loads are inferred and incomplete."
     },
     "multiview_silhouette_fitting": {
       "status": "verified",
@@ -41,7 +41,7 @@
     },
     "multi_angle_render": {
       "status": "verified",
-      "description": "Native CPU renderer with separate diffuse skin scattering and GGX reflections. Ultra and Production clothed models include studio, sun and grazing close-ups."
+      "description": "Native CPU renderer with approximate six-lobe diffuse skin scattering, GGX skin reflections and directional hair sheen. Ultra and Production clothed models include studio, sun, grazing and mouth close-ups."
     },
     "metal4_metalfx_acceleration": {
       "status": "verified",
@@ -58,6 +58,14 @@
     "neural_3d_reconstruction": {
       "status": "planned",
       "description": "No neural reconstruction backend or independent likeness benchmark is installed."
+    },
+    "baked_clothing_and_hair_motion": {
+      "status": "verified",
+      "description": "Opt-in 3.6-second walk. A 14-segment mass estimate corrects lateral tracking against a pendulum target. Includes estimated joint reactions, muscle activation, two-mass tissue response, breathing, connected sleeves, swept vertex-to-triangle tests within coarse garment grids and 17 guide stations per ponytail strand. Separate offline lateral push feedback adjusts swing-foot placement on a fixed schedule. Neither feature guarantees recovery or collision-free motion."
+    },
+    "path_traced_portrait": {
+      "status": "verified",
+      "description": "Opt-in native CPU portrait with shadow rays, two area lights, one indirect diffuse bounce, visible-surface skin diffusion, a bounded single-scattering volume estimate and approximate iris refraction."
     }
   }
 }

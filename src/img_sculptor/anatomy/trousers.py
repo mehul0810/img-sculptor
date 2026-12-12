@@ -16,7 +16,7 @@ def build_trousers(lm, genome, segments):
     junction_y = hip-.049*h
     start_y = lm.y_ankle+.002*h
     fabric = .92+.1*genome.muscle_mass+.17*genome.body_fat
-    vertices, faces, bindings = [], [], []
+    vertices, faces, bindings, panels = [], [], [], []
 
     def ring(points):
         start = len(vertices)
@@ -75,16 +75,45 @@ def build_trousers(lm, genome, segments):
         for t, (radius, depth) in zip(heights, profile(heights)):
             y = start_y+t*(junction_y-start_y)
             cx, _, cz = centerline(y)
-            # Short diagonal compression folds collect above shoes and knees.
-            knee = np.exp(-((t-knee_at)/.084)**2)
-            hem = np.exp(-((t-.067)/.06)**2)
-            thigh = np.exp(-((t-.96)/.1)**2)
-            phase = t + .026*sine + .012*np.sin(theta*2+sign) + .006*sign
-            phase += .011*np.sin(22*t+sign)*np.sin(theta+.7*sign)
-            fold = (.0021*knee + .0019*hem + .0014*thigh)*(
-                np.sin(98*phase) + .52*np.sin(154*phase+2*theta))
-            fold *= .70 + .30*np.cos(2*theta+sign*12*t)
-            fold += .00085*np.cos(6*theta+4*t)
+            # Localized diagonal compression around the articulated knees and
+            # above the boots. Each shallow furrow has a softer raised edge.
+            # Alternating offsets and visible-side envelopes prevent a stack
+            # of identical full-circumference rings on both legs.
+            fold = np.zeros(n)
+            for offset, slope, width, amp, side_phase in (
+                (-.114, -.047, .019, .0016, -.8),
+                (-.045, .032, .014, .0026, .2),
+                (-.006, -.026, .016, .0031, 1.1),
+                (.039, .037, .019, .0020, -.7),
+                (.128, -.031, .015, .0012, .6),
+            ):
+                station = (knee_at + offset + sign*.008 + slope*(1+sign*.22)*sine
+                           + .006*np.sin(theta+side_phase))
+                d = (t-station)/width
+                crease = np.exp(-d*d) - .52*np.exp(-((d-1.5)/1.1)**2)
+                region = .48 + .52*np.clip((cosine + np.cos(theta+side_phase*sign))*.5, 0, 1)
+                fold -= (1+sign*.10)*amp*crease*region
+            for offset, slope, width, amp in ((.041,.018,.014,.0021),(.079,-.024,.020,.0020),
+                                              (.16, .055, .020, .0017)):
+                d = (t-offset-slope*(1+sign*.2)*sine-sign*.006)/width
+                crease = np.exp(-d*d)-.45*np.exp(-((d-1.4)/1.15)**2)
+                fold -= amp*crease*(.58+.42*np.clip(cosine, 0, 1))
+            # A broad angled fold settles onto the front of the boot. The
+            # effect fades at the pinned hem so the opening remains stable.
+            break_line = .085 + sign*.008 + .033*sine + .012*np.sin(2*theta+.6*sign)
+            d = (t-break_line)/.037
+            front = np.maximum(cosine, 0.)**1.4
+            hem_fade = np.clip(t/.035, 0., 1.)
+            fold += hem_fade*front*.0019*(np.exp(-((d-1.0)/1.45)**2)-.8*np.exp(-d*d))
+            # A broad tension line on the upper thigh fades into the seam.
+            d = (t-.88-sign*.006-.035*sine)/.036
+            fold -= .0008*np.exp(-d*d)*np.clip(cosine, 0, 1)
+            fold += .00045*np.cos(4*theta+4*t+sign*.7)
+            # Recess the outseam and the two edges of the articulated knee panel.
+            front = np.maximum(cosine, 0)
+            fold -= .00125*np.exp(-((theta-np.pi/2)/.12)**2)
+            for border in (-.125, .105):
+                fold -= .0011*front*np.exp(-((t-knee_at-border-.02*front)/.009)**2)
             # Limit the inner radius when the stance narrows.
             rx = min(radius*fabric*h, abs(cx)-.003*h)
             xyz = np.column_stack((cx+sign*sine*(rx+h*fold), np.full(n, y),
@@ -105,6 +134,8 @@ def build_trousers(lm, genome, segments):
         # Retain the shared waistband and the cuff while allowing a small
         # gravity-driven rest-pose adjustment along each trouser leg.
         grid = np.asarray([[vertices[i] for i in row] for row in leg_rings])
+        # The cap center interrupts the first two rows in the vertex buffer.
+        panels.append(["leg_"+side, int(leg_rings[1][0]), len(grid)-1, n])
         pinned = np.zeros(len(grid), dtype=bool)
         pinned[:2] = True
         pinned[-3:] = True
@@ -117,6 +148,7 @@ def build_trousers(lm, genome, segments):
 
     mesh = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
     mesh.metadata["surface_bindings"] = bindings
+    mesh.metadata["panels"] = panels
     # Front and rear panels share a continuous projected twill chart.
     uv = np.column_stack((.5+(mesh.vertices[:, 0]-shift)/(.4*h),
                           (mesh.vertices[:, 1]-start_y)/(hip+.035*h-start_y)))

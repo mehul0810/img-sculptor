@@ -63,6 +63,46 @@ def _region_pixels(rgb: np.ndarray, mask: np.ndarray, y_range: tuple[float, floa
     return pixels
 
 
+def _jacket_hem(rgb, mask, palette):
+    """Infer a hem only when both front panels change color near the hip."""
+    if "jacket_rgb" not in palette or "trouser_rgb" not in palette:
+        return None
+    coat = np.asarray(palette["jacket_rgb"], dtype=float)
+    contrast = np.asarray(palette["trouser_rgb"]) - coat
+    norm = np.linalg.norm(contrast)
+    if norm < 32:
+        return None
+    rows, cols = np.nonzero(mask)
+    height, width = np.ptp(rows)+1, np.ptp(cols)+1
+    if height < 180:
+        return None
+    # Stay inside the torso. Ignore the zipper and the sleeves at the sides.
+    y0, x0 = rows.min(), cols.min()
+    top, bottom = int(.38*height), int(.55*height)
+    bands = []
+    for lo, hi in ((.37, .47), (.53, .63)):
+        area = np.s_[y0+top:y0+bottom, x0+int(width*lo):x0+int(width*hi)]
+        if mask[area].shape[1] < 3 or not np.all(mask[area].mean(axis=1) > .8):
+            return None
+        panel = np.median(rgb[area], axis=1)
+        score = (panel-coat) @ contrast / (norm*norm)
+        # Require a sustained change with a single crossing on each side.
+        smooth = ndimage.median_filter(score, size=5)
+        edges = np.flatnonzero(np.diff((smooth > .5).astype(int)))
+        if len(edges) != 1:
+            return None
+        edge = int(edges[0])+1
+        if edge < 5 or len(smooth)-edge < 5:
+            return None
+        if smooth[edge-5:edge].mean() > .30 or smooth[edge:edge+5].mean() < .70:
+            return None
+        bands.append((top+edge)/height)
+    value = float(np.mean(bands))
+    if abs(bands[0]-bands[1]) <= .018 and .42 <= value <= .51:
+        return round(value, 4)
+    return None
+
+
 def analyze_reference_image(
     image_path: Optional[str | Path],
     genome: AnatomyGenome,
@@ -90,6 +130,7 @@ def analyze_reference_image(
     rgb = rgba[..., :3].astype(np.float32)
     mask = _subject_mask(rgba, has_transparency)
     skin_sample = None
+    hem = None
     palette: dict[str, list[int]] = {}
     if mask is not None:
         # Regions assume an upright full-body front view. Their semantic labels
@@ -108,6 +149,7 @@ def analyze_reference_image(
                 estimate = np.percentile(pixels, 25 if name == "hair_rgb" else 50, axis=0)
                 palette[name] = np.rint(estimate).astype(int).tolist()
 
+        hem = _jacket_hem(rgb, mask, palette)
         face = _region_pixels(rgb, mask, (.045, .12), (.37, .63))
         if len(face):
             r, g, b = face.T
@@ -145,6 +187,7 @@ def analyze_reference_image(
             "estimated_skin_melanin": updated.skin_melanin,
             "estimated_skin_undertone_warmth": updated.skin_undertone_warmth,
             "clothing_palette": palette,
+            **({"jacket_hem_from_top": hem} if hem is not None else {}),
             "full_body_depth_and_rear_anatomy": "Inferred from anthropometric priors",
         },
         limitations=limitations,

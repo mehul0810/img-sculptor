@@ -66,6 +66,27 @@ class FaceSurface:
         return body, face
 
 
+def _displace_relief(skin, first, end, uv, height, strength):
+    """Sample the detail map at the actual head vertices in metres.
+
+    Keep the chart border and eye margins fixed. The small displacement
+    complements the normal map, which resolves much finer details than
+    this topology. No depth measurement is inferred from the image.
+    """
+    from scipy.ndimage import map_coordinates
+    u, v = uv[first:end].T
+    x, y = u*700-350, (1-v)*576
+    width, rows = height.size
+    values = map_coordinates(np.asarray(height, dtype=np.float32),
+                             [rows*(1-v)-.5, width*u-.5], order=1, mode="nearest")
+    region = np.clip((163-abs(x))/35, 0, 1)*np.clip((y-135)/40, 0, 1)*np.clip((509-y)/30, 0, 1)
+    orbit = np.hypot((abs(x)-66)/48, (y-285)/31)
+    region *= np.clip((orbit-1)*3, 0, 1)
+    offset = np.clip((values-128)/126, -1, 1)*region*(.00023*strength)
+    normals = skin.vertex_normals[first:end].copy()
+    skin.vertices[first:end] += normals*offset[:, None]
+
+
 def build_face_surface(skin, genome: AnatomyGenome, size: int, atlas) -> FaceSurface:
     """Give the head its own local coordinates without changing the vertex order."""
     first, end = skin.metadata["face_range"]
@@ -85,6 +106,8 @@ def build_face_surface(skin, genome: AnatomyGenome, size: int, atlas) -> FaceSur
             with np.load(stream, allow_pickle=False) as data:
                 pigment = data[template]
     maps = generate_face_maps(genome, size, genome.skin_seed, template, pigment_source=pigment)
+    if size >= 2048 and genome.pore_detail:
+        _displace_relief(skin, first, end, uv, maps["height"], genome.pore_detail)
     # The OBJ and original atlas stay usable as a lower-resolution fallback.
     width = atlas.albedo.width // 2
     pad = round(width * _GUTTER)

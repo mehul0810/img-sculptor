@@ -40,6 +40,8 @@ def main(argv: list[str] | None = None) -> int:
     p_create.add_argument("--prompt", default="Photorealistic athletic human character", help="Natural-language description")
     p_create.add_argument("--image", default=None, help="Optional front reference image path")
     p_create.add_argument("--front", default=None, help="Optional front reference image path")
+    p_create.add_argument("--face-front", help="Optional upright front close-up cropped from crown to chin")
+    p_create.add_argument("--face-side", help="Optional profile close-up cropped from crown to chin")
     p_create.add_argument("--side", default=None, help="Optional side reference image path")
     p_create.add_argument("--back", default=None, help="Optional back reference image path")
     p_create.add_argument("--held-out", default=None, help="Optional held-out three-quarter reference image for IoU")
@@ -71,6 +73,12 @@ def main(argv: list[str] | None = None) -> int:
                           help="Choose a packaged base pigment pattern for the clothed model")
     p_create.add_argument("--skin-seed", type=int, help="Reproducible variation in pores and pigment (0 through 2147483647)")
     p_create.add_argument("--pore-detail", type=float, help="Pore strength from 0 to 1")
+    p_create.add_argument("--atlas-anatomy", action="store_true",
+                          help="Use CT bone shapes and leg muscle paths. Retain CC BY and MIT credits.")
+    p_create.add_argument("--simulate", action="store_true",
+                          help="Bake a second walk with cloth and ponytail dynamics into the clothed GLB")
+    p_create.add_argument("--trace-samples", type=int, default=0,
+                          help="Add a CPU path-traced portrait with 1 to 32 samples per pixel (0 disables)")
     p_create.add_argument("--output", required=True, help="Output asset package directory")
     p_create.add_argument("--json", action="store_true", help="Output structured JSON")
 
@@ -117,6 +125,10 @@ def main(argv: list[str] | None = None) -> int:
                      if getattr(args, field) is not None}
         if args.mode == "mannequin" and overrides.keys() - {"pore_detail"}:
             p_create.error("Dedicated face options require auto or clothed mode.")
+        if args.simulate and args.mode == "mannequin":
+            p_create.error("--simulate needs a clothed character.")
+        if not 0 <= args.trace_samples <= 32:
+            p_create.error("--trace-samples must be between 0 and 32.")
         if args.pore_detail is not None and not 0 <= args.pore_detail <= 1:
             p_create.error("--pore-detail must be between 0 and 1.")
         if args.skin_seed is not None and not 0 <= args.skin_seed < 2**31:
@@ -134,11 +146,13 @@ def main(argv: list[str] | None = None) -> int:
             output_dir=args.output,
             image_path=args.front or args.image,
             views=views or None,
+            face_views={k: v for k, v in (("front", args.face_front), ("side", args.face_side)) if v},
             quality=q,
             explicit_overrides=overrides,
             render_backend=args.render_backend,
             mode=args.mode,
             reference_origin=args.reference_origin,
+            atlas_anatomy=args.atlas_anatomy, simulate=args.simulate, trace_samples=args.trace_samples,
         )
         if args.json:
             print(manifest.model_dump_json(indent=2))

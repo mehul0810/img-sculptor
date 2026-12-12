@@ -160,5 +160,8 @@ class AssetPackageManifest(BaseModel):
     reference_evidence: Dict[str, ReferenceEvidence] = Field(default_factory=dict)
     locked_genome_fields: List[str] = Field(default_factory=list)
     render_backend_requested: str = "auto"
+    atlas_anatomy: bool = False
+    simulate: bool = False
+    trace_samples: int = Field(default=0, ge=0, le=32)
     parent_asset_id: Optional[str] = None
     refinement_status: Optional[str] = None

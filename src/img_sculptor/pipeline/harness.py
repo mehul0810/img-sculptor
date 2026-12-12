@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional
 import numpy as np
 import trimesh
 
+from img_sculptor.anatomy import face_identity
 from img_sculptor.anatomy.atlas import SURFACE_LAYOUT
 from img_sculptor.anatomy.face_surface import PIGMENTS, build_face_surface, face_size
 from img_sculptor.anatomy.clothed_fitter import (
@@ -107,6 +108,10 @@ def create_asset(
     render_backend: str = "auto",
     mode: str = "auto",
     reference_origin: str = "user_supplied",
+    atlas_anatomy: bool = False,
+    simulate: bool = False,
+    trace_samples: int = 0,
+    face_views: Optional[dict[str, str | Path]] = None,
 ) -> AssetPackageManifest:
     """Build in a private staging directory and publish only a complete package."""
     view_map = {name: path for name, path in (views or {}).items() if path is not None}
@@ -119,12 +124,22 @@ def create_asset(
     if reference_origin == "prompt_generated_external" and not view_map:
         raise ValueError("Supply externally generated reference views.")
     view_map = {name: validate_image_file(path) for name, path in view_map.items()}
+    portraits = dict(face_views or {})
+    if portraits:
+        if (portraits.keys() - {"front", "side"} or "front" not in view_map
+                or mode == GeneratorMode.MANNEQUIN):
+            raise ValueError("Face close-ups require a full-body front and clothed mode.")
+        portraits = {key: validate_image_file(path) for key, path in portraits.items()}
+        hashes = [sha256_file(path) for path in portraits.values()]
+        if (len(set(hashes)) != len(hashes)
+                or set(hashes).intersection(sha256_file(path) for path in view_map.values())):
+            raise ValueError("Provide distinct close-ups, separate from all full-body views.")
     manifest = _publish_package(
         Path(output_dir).expanduser().resolve(),
-        prompt=prompt, views=view_map, quality=quality,
+        prompt=prompt, views=view_map, quality=quality, portraits=portraits,
         genome_overrides=genome_overrides, explicit_overrides=explicit_overrides,
         render_backend=RenderBackend(render_backend), mode=GeneratorMode(mode),
-        reference_origin=reference_origin,
+        reference_origin=reference_origin, atlas_anatomy=atlas_anatomy, simulate=simulate, trace_samples=trace_samples,
     )
     assert manifest is not None
     return manifest
@@ -160,7 +175,17 @@ def _build_package(
     reference_origin="user_supplied",
     previous=None,
     stored_masks=None,
+    portraits=None,
+    atlas_anatomy=False,
+    simulate=False,
+    trace_samples=0,
 ) -> AssetPackageManifest:
+    if type(atlas_anatomy) is not bool:
+        raise ValueError("Atlas anatomy requires a Boolean flag.")
+    if type(trace_samples) is not int or not 0 <= trace_samples <= 32:
+        raise ValueError("Trace samples must be an integer between 0 and 32.")
+    if type(simulate) is not bool or (simulate and mode == GeneratorMode.MANNEQUIN):
+        raise ValueError("Simulation requires a clothed character and a Boolean flag.")
     t0 = time.perf_counter()
     hw = inspect_hardware(probe_tools=render_backend == RenderBackend.BLENDER)
     profile = quality or hw.recommended_profile
@@ -208,13 +233,25 @@ def _build_package(
         genome = AnatomyGenome.model_validate({**genome.model_dump(), **overrides})
 
     face_fit = {}
-    clothing = parse_clothing_spec(prompt, ref_analysis.inferred.get("clothing_palette"))
+    has_identity = False
+    clothing = parse_clothing_spec(prompt, ref_analysis.inferred.get("clothing_palette"),
+                                   hem=ref_analysis.inferred.get("jacket_hem_from_top"))
     if use_clothed_fitter:
         if previous is None and generated_refs is None:
-            face_fit = estimate_face_offsets(view_map.get("front"), view_map.get("side"))
+            diagnostics = {}
+            face_fit = estimate_face_offsets(view_map.get("front"), view_map.get("side"),
+                                             diagnostics=diagnostics, portraits=portraits)
+            if portraits:
+                ref_analysis.limitations.append(
+                    "Close-ups assume a crown-to-chin crop. Uncertain views fall back to body panels. "
+                    "The assumed crop scale and facial controls are inferred.")
+            ref_analysis.inferred["face_registration"] = diagnostics
         elif previous is not None:
             face_fit = bounded_offsets(ref_analysis.inferred.get("face_template_offsets"))
         ref_analysis.inferred["face_template_offsets"] = face_fit
+        has_identity = face_identity.fit_identity(face_fit)[1] is not None
+        ref_analysis.inferred["face_shape_model"] = (
+            face_identity.MODEL if has_identity else "hm08_template_controls")
         ref_analysis.inferred["anatomical_template"] = "hm08_head_hands_v3"
         ref_analysis.inferred["garment_drape"] = "rest_pose_inset_proxy"
         ref_analysis.inferred["surface_layout"] = SURFACE_LAYOUT
@@ -248,19 +285,34 @@ def _build_package(
     rig_data = build_rig_metadata(landmarks)
 
     # 3. Build 3D anatomy + garment/reference-fitted geometry
-    skeleton_mesh = build_skeleton_mesh(landmarks)
-    muscles_mesh = build_musculature_mesh(landmarks, genome)
+    skeleton_mesh = build_skeleton_mesh(landmarks, atlas=atlas_anatomy)
+    muscles_mesh = build_musculature_mesh(landmarks, genome, atlas=atlas_anatomy)
+    if atlas_anatomy:
+        rig_data["atlas_anatomy"] = True
+    rig_data["anatomy_bindings"] = {
+        "skeleton": skeleton_mesh.metadata["anatomy_bindings"],
+        "muscles": muscles_mesh.metadata["anatomy_bindings"],
+    }
     if use_clothed_fitter:
         skin_mesh, eyes_mesh = build_clothed_human_mesh(
             landmarks, genome, clothing, radial_segments=budget.radial_segments, face_fit=face_fit
         )
         rig_data["head_topology"] = "hm08_smooth" if budget.radial_segments >= 32 else "hm08_base"
+        if has_identity:
+            rig_data["face_shape_model"] = face_identity.MODEL
         rig_data["surface_layout"] = SURFACE_LAYOUT
         rig_data["surface_bindings"] = skin_mesh.metadata["surface_bindings"]
         deformation = fit_silhouette_deformation(
             skin_mesh, {} if reference_source == "prompt_generated_synthetic" else ref_silhouettes
         )
         skin_mesh = deformation.apply_mesh(skin_mesh)
+        if simulate:
+            rig_data["body_fat"] = genome.body_fat
+            rig_data["panels"] = skin_mesh.metadata["panels"]
+            rig_data["hardware"] = skin_mesh.metadata["hardware"]
+            rig_data["shell_end"] = skin_mesh.metadata["shell_end"]
+            rig_data["ponytail"] = [[a, b, deformation.apply(np.asarray(guide)).tolist()]
+                                    for a,b,guide in skin_mesh.metadata["ponytail"]]
         eyes_mesh = deformation.apply_mesh(eyes_mesh)
         skeleton_mesh = deformation.apply_mesh(skeleton_mesh)
         muscles_mesh = deformation.apply_mesh(muscles_mesh)
@@ -333,6 +385,17 @@ def _build_package(
     )
     for k, v in render_paths.items():
         artifacts[f"render_{k}"] = v
+    if trace_samples:
+        from img_sculptor.pipeline.path_tracer import render_path_traced
+        meshes = [preview_skin, eyes_mesh]
+        if preview_face is not None:
+            meshes.append(preview_face)
+        portrait = render_path_traced(meshes, base_rgb, 24., (384, 480),
+                                      portrait=True, samples=trace_samples, seed=genome.skin_seed)
+        trace_path = out_path / "renders" / "portrait_traced.png"
+        portrait.save(trace_path)
+        artifacts["render_portrait_traced"] = str(trace_path)
+        render_paths["portrait_traced"] = str(trace_path)
 
     # Evaluate the exported geometry, using the same path as revalidation.
     report = _evaluate_package(
@@ -344,6 +407,7 @@ def _build_package(
         reference_source=reference_source,
         reference_hashes=input_hashes,
         surface_layout=rig_data.get("surface_layout"),
+        simulate=simulate, trace_samples=trace_samples,
     )
     elapsed_s = round(time.perf_counter() - t0, 3)
 
@@ -354,6 +418,10 @@ def _build_package(
     report.metrics["render_backend_used"] = render_backend_used
 
     providers = [generator_mode, "blender-headless-renderer" if render_backend_used == "blender_headless" else "software-pbr-renderer"]
+    if simulate:
+        providers.append("native-dynamics")
+    if trace_samples:
+        providers.append("native-path-tracer")
     if metalfx_used:
         providers.append("apple-metal4-metalfx")
     if ref_silhouettes:
@@ -374,12 +442,29 @@ def _build_package(
             "head_topology": rig_data["head_topology"],
             "source": "https://www.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html",
         }
+        if has_identity:
+            provenance["face_shape"] = {
+                "source": face_identity.SOURCE, "license": "MIT",
+                "notice": face_identity.NOTICE, "modes": 32,
+                "method": "ICT Face Model Light shape modes transferred to hm08, with landmark residuals",
+            }
         if face_surface is not None and genome.pore_detail:
             provenance["skin_relief"] = {
                 "source": "https://github.com/Upliner/CharMorph-Vitruvian/blob/c252d1fc7f00ba59d87b66b3d32fa3471fc6ee44/textures/4K/Skin_Height.1001.exr",
                 "license": "CC0-1.0",
                 "sample": "512 x 512 filtered cheek height field",
             }
+    if atlas_anatomy:
+        from img_sculptor.anatomy import atlas_bones
+        provenance["atlas_anatomy"] = {
+            "bones": atlas_bones.SOURCE, "bones_license": "CC-BY-4.0",
+            "muscle_paths": "Stanford Rajagopal 2015", "paths_license": "MIT",
+            "notice": atlas_bones.NOTICE, "method": "scaled and mirrored anatomical priors",
+        }
+    if portraits:
+        provenance["face_view_hashes"] = {name: sha256_file(path) for name, path in portraits.items()}
+    elif previous is not None and "face_view_hashes" in previous.provenance:
+        provenance["face_view_hashes"] = previous.provenance["face_view_hashes"]
     provenance["reference_source"] = reference_source
     provenance["reference_hashes"] = input_hashes
     manifest = AssetPackageManifest(
@@ -398,6 +483,7 @@ def _build_package(
         reference_evidence=evidence,
         locked_genome_fields=sorted(locked),
         render_backend_requested=render_backend,
+        atlas_anatomy=atlas_anatomy, simulate=simulate, trace_samples=trace_samples,
         parent_asset_id=previous.asset_id if previous else None,
         refinement_status="improved" if previous else None,
     )
@@ -457,10 +543,11 @@ def validate_asset(package_dir: str | Path) -> QualityReport:
         pkg, genome=manifest.genome, generator_mode=manifest.generator_mode,
         render_paths={
             name: str(safe_resolve_path(pkg / "renders" / f"{name}.png", pkg))
-            for name in ("front", "side_profile", "back", "three_quarter")
+            for name in ("front", "side_profile", "back", "three_quarter", "portrait_traced")
         },
         reference_silhouettes=masks,
         surface_layout=manifest.reference_analysis.inferred.get("surface_layout"),
+        simulate=manifest.simulate, trace_samples=manifest.trace_samples,
         reference_source=manifest.reference_source,
         reference_hashes={key: item.input_sha256 for key, item in manifest.reference_evidence.items()},
     )
@@ -518,6 +605,7 @@ def refine_asset(package_dir: str | Path) -> AssetPackageManifest:
     candidate = _publish_package(
         destination, baseline=report, prompt=manifest.prompt, quality=manifest.quality_profile,
         render_backend=RenderBackend(manifest.render_backend_requested),
+        atlas_anatomy=manifest.atlas_anatomy, simulate=manifest.simulate, trace_samples=manifest.trace_samples,
         mode=GeneratorMode.MANNEQUIN if manifest.generator_mode == "procedural_mannequin_fallback" else GeneratorMode.CLOTHED,
         previous=stored.model_copy(update={
             "artifacts": {

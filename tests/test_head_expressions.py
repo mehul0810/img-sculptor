@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from img_sculptor.anatomy.clothed_fitter import build_clothed_human_mesh, parse_clothing_spec
-from img_sculptor.anatomy.head import _template, lash_paths
+from img_sculptor.anatomy.head import _template, lash_paths, oral_surface
 from img_sculptor.anatomy.proportions import compute_landmarks
 from img_sculptor.anatomy.rig import build_rig_metadata
 from img_sculptor.core.schemas import AnatomyGenome
@@ -10,7 +10,7 @@ from img_sculptor.pipeline.glb_skinner import _build_facs_morph_deltas
 
 
 @pytest.mark.parametrize('segments,topology,key', [(20, 'hm08_base', 'base'), (36, 'hm08_smooth', 'smooth')])
-def test_expressions_only_affect_face_and_lashes(segments, topology, key):
+def test_expressions_only_affect_face_lashes_and_mouth(segments, topology, key):
     genome = AnatomyGenome()
     lm = compute_landmarks(genome)
     mesh, _ = build_clothed_human_mesh(lm, genome, parse_clothing_spec('hiker'), segments)
@@ -25,11 +25,17 @@ def test_expressions_only_affect_face_and_lashes(segments, topology, key):
     lashes = int(np.prod(lash_paths().shape[:2]))*4 if key == 'smooth' else 0
     targets = _build_facs_morph_deltas(mesh.vertices, rig)
     assert set(targets) == {'blink', 'jaw_open', 'smile', 'brow_furrow'}
-    for delta in targets.values():
+    mouth = start + count + lashes
+    end = mouth + len(oral_surface().vertices)
+    for name, delta in targets.items():
         assert delta.shape == mesh.vertices.shape
         assert np.isfinite(delta).all()
         assert np.count_nonzero(delta[:start]) == 0
-        assert np.count_nonzero(delta[start+count+lashes:]) == 0
+        if name in ("smile", "jaw_open"):
+            assert np.max(np.linalg.norm(delta[mouth:end], axis=1)) > .0005
+        else:
+            assert np.count_nonzero(delta[mouth:end]) == 0
+        assert np.count_nonzero(delta[end:]) == 0
         assert np.linalg.norm(delta, axis=1).max() < .02
     assert np.linalg.norm(targets['blink'], axis=1).max() > .004
     assert np.linalg.norm(targets['smile'], axis=1).max() > .001

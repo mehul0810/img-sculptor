@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import subprocess
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, Literal, Optional, Tuple
 
 import numpy as np
 from PIL import Image
@@ -23,7 +23,7 @@ def _render_mesh_view(
     *,
     face_mesh: Optional[trimesh.Trimesh] = None,
     lighting: str = "studio",
-    closeup: bool = False,
+    closeup: bool | Literal["mouth"] = False,
 ) -> Image.Image:
     """Render a textured mesh with a bounded in-process tiled rasterizer."""
     from img_sculptor.pipeline.raster import render
@@ -210,14 +210,15 @@ def render_multiview_previews(
     if eyes_mesh is not None and resolution[1] >= 768:
         portrait_path = renders_dir / "portrait.png"
         _render_mesh_view(skin_mesh, base_rgb, 0.0, resolution, albedo_img,
-                          eyes_mesh=eyes_mesh, portrait=True, face_mesh=face_mesh).save(portrait_path)
+                          eyes_mesh=eyes_mesh, portrait=True, face_mesh=face_mesh,
+                          lighting="portrait").save(portrait_path)
         paths["portrait"] = str(portrait_path)
     if face_mesh is not None and resolution[1] >= 1280:
-        for light in ("studio", "sun", "grazing"):
-            name = "face_" + light
+        for name, light, focus in (("face_studio", "studio", True), ("face_sun", "sun", True),
+                                   ("face_grazing", "grazing", True), ("face_mouth", "studio", "mouth")):
             path = renders_dir / f"{name}.png"
             _render_mesh_view(skin_mesh, base_rgb, 0., (768, 640), albedo_img,
                               eyes_mesh, portrait=True, face_mesh=face_mesh,
-                              lighting=light, closeup=True).save(path)
+                              lighting=light, closeup=focus).save(path)
             paths[name] = str(path)
     return paths, False, "software_pbr"
