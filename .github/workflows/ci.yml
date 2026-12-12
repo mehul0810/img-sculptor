@@ -16,7 +16,8 @@ jobs:
         runner: [ubuntu-latest, macos-26]
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      # This repository uses SHA-256 object IDs. Checkout must detect the format before git init.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
