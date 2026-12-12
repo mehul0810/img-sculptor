@@ -25,7 +25,7 @@ def _bump(x, y, cx, cy, sx, sy):
     return np.exp(-((x-cx)/sx)**2 - ((y-cy)/sy)**2)
 
 
-def _shape(vertices, lm, genome, fit):
+def _shape(vertices, lm, genome, fit, *, eyeball=False):
     """One continuous warp shared by the eyelids, eyes, eyebrows and scalp."""
     x, y, z = np.asarray(vertices).T
     u = np.abs(x)
@@ -51,7 +51,29 @@ def _shape(vertices, lm, genome, fit):
     # smooth closure reduces the base template's parted neutral mouth.
     dy += .015*_bump(u, y, .20, 6.63, .103, .085)
     dy -= .0033*np.tanh((y-6.608)/.006)*_bump(u, y, 0, 6.608, .22, .042)
-    dy -= .004*_bump(u, y, .31, 7.334, .136, .043)
+    # Preserve the socket's topology. Shape the upper arch, its recessed
+    # crease and the lower lid roll in the same frame as the eyeball.
+    side = np.tanh(x/.14)
+    if not eyeball:
+        # Surface folds follow the skin and lash roots, leaving the cornea smooth.
+        arch = 7.331 - 2.95*(u-.322)**2
+        rim = 7.239 + 1.65*(u-.305)**2
+        lid = np.exp(-((u-.315)/.142)**4)
+        dy += (.0015 + .002*side)*lid*np.exp(-((y-arch)/.049)**2)
+        dy -= .001*lid*np.exp(-((y-rim)/.035)**2)
+        dy += .009*_bump(u, y, .439, 7.285, .074, .087)
+        dz += lid*(.005*np.exp(-((y-arch-.011)/.021)**2)
+                   - .009*np.exp(-((y-arch-.048)/.016)**2)
+                   + .004*np.exp(-((y-rim+.012)/.019)**2))
+        # Round the inner corner and soften the transition into the tear trough.
+        dz += .006*_bump(u, y, .196, 7.269, .016, .013)
+        dz -= .007*_bump(u, y, .229, 7.175, .104, .042)
+    # Small coherent differences between the two sides are a modeling
+    # prior. Shared offsets keep the lids, lashes and eyes registered.
+    dy += side*(.005*eyes + .009*_bump(u, y, .315, 7.49, .25, .10)
+                + .006*_bump(u, y, .185, 6.63, .119, .10))
+    dx += .008*nose - .006*lips
+    dz += side*(.009*cheek + .005*jaw)
     # Tuck the nape inside the collar. The lower section sits below the
     # jacket opening and blends to the undeformed jaw above it.
     base = np.clip((6.65-y)/.56,0,1)
@@ -63,16 +85,17 @@ def _shape(vertices, lm, genome, fit):
                             (z-.51+dz*front)*lm.head_depth/2.065))
 
 
-def _eyes(lm, genome, fit):
+def _eyes(lm, genome, fit, segments=48):
     eyes = []
     for sign in (-1, 1):
-        eye = trimesh.creation.icosphere(subdivisions=4)
+        # Higher-profile portraits need a smooth corneal contour at close range.
+        eye = trimesh.creation.icosphere(subdivisions=5 if segments >= 64 else 4)
         direction = eye.vertices.copy()
         # The cornea rises slightly above the sclera. Its UV origin is the
         # optical axis, independent of either socket's position in the head.
         points = direction*[.142, .142, .142] + [sign*.30775, 7.28415, 1.24535]
         points[:, 2] += .014*np.maximum(direction[:, 2], 0)**20
-        eye.vertices = _shape(points, lm, genome, fit)
+        eye.vertices = _shape(points, lm, genome, fit, eyeball=True)
         uv = np.clip(.5+.5*direction[:, :2], .001, .999)
         eye.visual = trimesh.visual.TextureVisuals(uv=uv)
         eyes.append(eye)
@@ -87,7 +110,10 @@ def _scalp(steps):
     t = np.linspace(0, 1, n//2)[:, None]
     hairline = PchipInterpolator([0,.2,.53,.86,1.04,1.19,1.32,1.55,1.81,2.10,2.6,np.pi],
                                  [.66,.69,.591,.36,.22,-.26,-.11,.071,.016,-.49,-.70,-.74])
-    start = hairline(abs(a)) + .016*np.sin(9*a) + .008*np.sin(23*a)
+    # A few unequal, low-amplitude undulations break the formerly mirrored
+    # outline while keeping the measured forehead and temple positions.
+    start = (hairline(abs(a)) + .009*np.sin(7*a+.35)
+             + .006*np.sin(17*a+.8) + .003*np.sin(29*a-.4))
     phi = start+(1.553-start)*t
     rays = np.stack((np.sin(a)*np.cos(phi), np.sin(phi), np.cos(a)*np.cos(phi)), axis=2)
     center = np.array([0.,7.43,.55])
@@ -149,20 +175,21 @@ def _locks(cap, rays, tail, radii, steps, unit, shape):
                          for channel in np.moveaxis(field, -1, 0)], axis=-1)
     lift = -.002 + (.005+.010*rng.random((n,1)))*np.sin(np.pi*t) - .023*t**7
     paths = sample(cap) + sample(rays)*lift[..., None]
-    # Short wisps at the temples soften the otherwise exact hairline.
-    w = max(8, steps//5)
-    signs = np.where(np.arange(w)[:, None]%2, 1, -1)
-    seed = rng.uniform(0,1,(w,1))
-    wisps = np.stack((signs*(.675+.074*seed+.064*np.sin(t*3.7+seed)),
-                      7.74-(.51+.50*seed)*t, .927-.14*seed-.10*t+.047*np.sin(t*6+seed)), axis=-1)
-    # A short second row catches highlights along the edge of the part.
-    fringe = np.linspace(-1.12,1.12,steps)[:,None]
-    from_edge = fringe - .11*np.sin(fringe)*t
-    coords = [(.14*t + rng.uniform(0,.014,fringe.shape))*(len(cap)-1),
-              (from_edge/(2*np.pi)+.5)*cap.shape[1]]
-    baby = sample(cap) + sample(rays)*(.009*np.sin(t*np.pi))[...,None]
-    baby[:,:,1] -= rng.uniform(.006,.047,fringe.shape)*(1-t)**3
-    paths = np.concatenate((paths, wisps, baby))
+    # Each fine hair starts slightly beyond the cap edge and flows into it.
+    # Anchoring on the cap avoids the old disconnected temple wisps. Short,
+    # tapered tips vary in length and lie close to the underlying forehead.
+    count = steps + steps//4
+    fringe = np.linspace(-1.12, 1.12, count)[:, None]
+    fringe += rng.uniform(-.008, .008, fringe.shape)
+    from_edge = fringe - .12*np.sin(fringe)*t + .005*np.sin(t*5+fringe*9)
+    height = .004 + .12*t + rng.uniform(0, .009, fringe.shape)
+    coords = [height*(len(cap)-1), (from_edge/(2*np.pi)+.5)*cap.shape[1]]
+    # Project the short tips just above the convex forehead surface. The lift
+    # fades into the cap, keeping the attachment continuous.
+    baby = sample(cap) + sample(rays)*(.004 + .018*(1-t)**2)[...,None]
+    length = rng.uniform(.025, .085, fringe.shape)
+    baby[:,:,1] -= length*(1-t)**2
+    paths = np.concatenate((paths, baby))
     # Several distinct clumps and loose fibres continue beyond the tied mass.
     curve = PchipInterpolator(np.linspace(0,1,len(tail)),tail,axis=0)
     center = curve(t)
@@ -175,7 +202,10 @@ def _locks(cap, rays, tail, radii, steps, unit, shape):
     locks[:,:,1] -= rng.uniform(.015,.14,(len(a),1))*t**6
     paths = np.concatenate((paths, locks))
     thickness = rng.uniform(.0017,.0039,(len(paths),1))*(.20+.80*(1-t)**.45)
-    thickness[-len(a):] *= 2.6
+    # Root hairs taper at their forehead tips and blend into the dense cap.
+    thickness[n:n+count] = (rng.uniform(.00075,.00145,(count,1))
+                            * (.08+.92*np.sin(np.pi*t)**.8))
+    thickness[-len(a):] *= 2.0
     return _strands(shape(paths.reshape(-1,3)).reshape(paths.shape), thickness*unit)
 
 
@@ -198,16 +228,34 @@ def _groom(steps, shape, unit):
 
 
 def lash_paths():
-    """Upper eyelash centerlines in the common undeformed head coordinates."""
-    q = np.linspace(.0, 1., 28)
-    xx = .186 + .267*q
-    yy = 7.268+.061*np.sin(q*np.pi)**.77+.008*q
-    zz = 1.397-.041*q*q+.009*np.sin(q*np.pi)
-    f = np.linspace(0,1,5)[None, :]
-    lashes = np.stack((xx[:,None]+.022*f*q[:,None], yy[:,None]+.035*f**2-.017*f,
-                       zz[:,None]+.067*f), axis=-1)
-    lashes = np.concatenate([lashes, lashes*[-1,1,1]])
-    return lashes
+    """Tapered upper and lower lash paths rooted along the smooth hm08 lids."""
+    rng = np.random.default_rng(173)
+    paths = []
+    f = np.linspace(0, 1, 6)[None, :]
+    # Points sampled along the two outer lid margins of the packaged mesh.
+    stations = [.21, .24, .27, .31, .35, .38, .405, .42, .437]
+    for direction, count, heights, depths in (
+        (1, 70, [7.295,7.313,7.327,7.334,7.334,7.329,7.319,7.315,7.303],
+         [1.393,1.399,1.407,1.411,1.407,1.400,1.390,1.382,1.371]),
+        (-1, 35, [7.253,7.245,7.241,7.237,7.240,7.246,7.252,7.261,7.273],
+         [1.382,1.392,1.398,1.403,1.397,1.389,1.378,1.368,1.357]),
+    ):
+        margin = PchipInterpolator(stations, np.column_stack((heights, depths)))
+        for sign in (-1, 1):
+            q = (np.arange(count)[:, None] + rng.uniform(.12, .88, (count, 1))) / count
+            x = .21 + .227*q
+            y, z = np.moveaxis(margin(x), -1, 0)
+            y += rng.uniform(-.002, .002, q.shape)
+            length = (.48+.52*np.sin(np.pi*q)**.55)*rng.uniform(.71, 1.13, q.shape)
+            if direction < 0:
+                length *= rng.uniform(.34, .57, q.shape)
+                y += .002
+            fan = .042*(q-.32) + rng.normal(0., .007, q.shape)
+            curl = rng.uniform(.024, .043, q.shape)*f**2.1 - .005*f
+            paths.append(np.stack((sign*(x+fan*length*f),
+                                   y+direction*curl*length,
+                                   z-.006+.065*length*np.sin(1.45*f)), axis=-1))
+    return np.concatenate(paths)
 
 
 def build_head(lm, genome, segments=48, fit=None):
@@ -225,15 +273,15 @@ def build_head(lm, genome, segments=48, fit=None):
     inner = oral.vertices*[.223,.041,.024]+[0,6.609,1.432]
     inner[:,2] -= 2.2*inner[:,0]**2
     oral.vertices = shape(inner)
-    # Fine upper lashes follow the outer lid into the temporal corner.
+    # The morph exporter uses the same path order for both lid margins.
     if segments >= 64:
         lashes = lash_paths()
         f = np.linspace(0,1,lashes.shape[1])[None, :]
-        thickness = lm.head_height*.00093*(1.05-f)*np.ones((len(lashes),1))
+        thickness = lm.head_height*.00037*np.maximum(1-f,.016)**.8*np.ones((len(lashes),1))
         parts.append(('brow', *_strands(shape(lashes.reshape(-1,3)).reshape(lashes.shape),thickness)))
     parts.append(('crease', oral, np.full((len(oral.vertices),2), .5)))
     parts.extend(_groom(segments, shape, lm.head_width/1.54))
-    return parts, _eyes(lm, genome, fit)
+    return parts, _eyes(lm, genome, fit, segments)
 
 
 def paint_face(genome, size=512, seed=42):

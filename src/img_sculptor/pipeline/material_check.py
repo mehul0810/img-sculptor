@@ -12,17 +12,41 @@ from PIL import Image
 from img_sculptor.pipeline.glb_skinner import _read_accessor, _read_glb
 
 
-def inspect_surface_materials(path: Path) -> dict:
+def inspect_surface_materials(path: Path, *, expected_face_size=None) -> dict:
     """Check the native atlas contract. This does not assess visual quality or seam correctness."""
     errors = []
     result = {"ok": False, "errors": errors, "embedded_textures": {}, "eye_uv_ranges": {}}
     try:
         doc, binary = _read_glb(path)
         nodes = {node.get("name"): node for node in doc["nodes"] if "mesh" in node}
-        skin = doc["meshes"][nodes["skin"]["mesh"]]["primitives"]
+        surface = doc["meshes"][nodes["skin"]["mesh"]]
+        skin = surface["primitives"]
         eyes = doc["meshes"][nodes["eyes"]["mesh"]]["primitives"]
         if not skin or not eyes:
             raise ValueError("Skin or eye mesh has no primitives")
+        extras = surface.get("extras", {})
+        resolution = extras.get("face_resolution")
+        if expected_face_size is not None and expected_face_size != resolution:
+            raise ValueError("GLB face resolution differs from the rig.")
+        if resolution is not None:
+            if resolution not in (1024, 2048, 4096, 8192) or len(skin) != 2:
+                raise ValueError("Invalid dedicated face resolution or primitive count.")
+            body, head = skin
+            if (body["attributes"] != head["attributes"] or body["targets"] != head["targets"]
+                    or len(body["targets"]) != 4 or body["material"] == head["material"]
+                    or not {"JOINTS_0", "WEIGHTS_0"} <= body["attributes"].keys()):
+                raise ValueError("Face and body must share the rig and expression targets.")
+            first, end = extras["face_range"]
+            count = doc["accessors"][head["attributes"]["POSITION"]]["count"]
+            if not 0 <= first < end <= count:
+                raise ValueError("Invalid face vertex range.")
+            head_ids = _read_accessor(doc, binary, head["indices"])
+            body_ids = _read_accessor(doc, binary, body["indices"])
+            if (not len(head_ids) or len(head_ids) % 3 or len(body_ids) % 3
+                    or np.any((body_ids >= first) & (body_ids < end))
+                    or np.any(body_ids >= count)
+                    or not np.array_equal(np.unique(head_ids), np.arange(first, end))):
+                raise ValueError("Missing or overlapping body and face indices.")
 
         def array(primitive, name):
             a = _read_accessor(doc, binary, primitive["attributes"][name])
@@ -43,7 +67,12 @@ def inspect_surface_materials(path: Path) -> dict:
             if view.get("buffer") != 0 or start < 0 or length < 1 or start + length > len(binary):
                 raise ValueError(f"Invalid embedded {label} bounds")
             with Image.open(io.BytesIO(binary[start:start + length])) as img:
-                if img.format != "PNG" or min(img.size) < 2 or img.width * img.height > 16_777_216:
+                if label.startswith("face_"):
+                    if img.size != (resolution, resolution) or img.mode != "RGB":
+                        raise ValueError(f"Unexpected {label} size or channel count")
+                elif img.width * img.height > 16_777_216:
+                    raise ValueError(f"Oversized {label} image")
+                if img.format != "PNG" or min(img.size) < 2:
                     raise ValueError(f"Invalid {label} image")
                 if label == "metallic_roughness" and img.mode not in ("RGB", "RGBA"):
                     raise ValueError("Metallic-roughness texture must contain green and blue channels")
@@ -51,7 +80,7 @@ def inspect_surface_materials(path: Path) -> dict:
                 img.verify()
             result["embedded_textures"][label] = size
 
-        for prim in skin:
+        for index, prim in enumerate(skin):
             pos, uv, norm, tang = (array(prim, name) for name in
                                    ("POSITION", "TEXCOORD_0", "NORMAL", "TANGENT"))
             if uv.shape != (len(pos), 2) or norm.shape != (len(pos), 3) or tang.shape != (len(pos), 4):
@@ -64,9 +93,12 @@ def inspect_surface_materials(path: Path) -> dict:
                 raise ValueError("Atlas UV coordinates are outside the atlas")
             material = doc["materials"][prim["material"]]
             pbr = material["pbrMetallicRoughness"]
-            texture(pbr["baseColorTexture"], "base_color")
-            texture(material["normalTexture"], "normal")
-            texture(pbr["metallicRoughnessTexture"], "metallic_roughness")
+            prefix = "face_" if index and resolution is not None else ""
+            if prefix and (material.get("name") != "facial_skin" or pbr.get("metallicFactor") != 0):
+                raise ValueError("Missing nonmetallic facial skin material.")
+            texture(pbr["baseColorTexture"], prefix + "base_color")
+            texture(material["normalTexture"], prefix + "normal")
+            texture(pbr["metallicRoughnessTexture"], prefix + "metallic_roughness")
 
         eye_positions, eye_uvs = [], []
         for prim in eyes:

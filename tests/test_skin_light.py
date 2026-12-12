@@ -76,3 +76,120 @@ def test_skin_diffusion_respects_visible_layers_and_distance():
     edge = original.copy()
     _diffuse_skin(edge,mask,depth,1600.,.9)
     assert edge[10,19,0] < result[10,19,0]
+
+
+def test_portrait_diffuses_skin_without_blurring_surface_highlights(monkeypatch):
+    from img_sculptor.pipeline import raster
+
+    mesh = trimesh.creation.icosphere(subdivisions=1)
+    mesh.metadata["face_material"] = True
+    seen = []
+
+    def components(color, norm, rough, metal, skin, lighting):
+        assert skin is not None and np.all(skin)
+        assert lighting == "studio"
+        return np.full_like(color, .2), np.full_like(color, .5)
+
+    def remove_diffuse(image, skin, depth, scale, strength, *, linear):
+        assert linear
+        seen.append(np.count_nonzero(skin))
+        image[skin] = 0
+
+    monkeypatch.setattr(raster, "_shade_components", components)
+    monkeypatch.setattr(raster, "_diffuse_skin", remove_diffuse)
+    monkeypatch.setattr(raster, "_directional_occlusion",
+                        lambda camera_depth, mask, span, pixels_per_span, *args: np.zeros_like(camera_depth))
+    image = np.asarray(raster.render([mesh], (255, 255, 255), 0, (81, 101), portrait=True))
+    assert seen and seen[0] > 0
+    # Away from edges the unblurred .5 linear highlight survives in sRGB.
+    assert image[51, 40, 0] >= 175
+
+
+def test_face_material_uses_its_own_texture_and_receives_skin_shading(monkeypatch):
+    from PIL import Image
+    from img_sculptor.pipeline import raster
+
+    mesh = trimesh.creation.icosphere(subdivisions=2)
+    mesh.metadata["face_material"] = True
+    uv = np.tile([.35, .35], (len(mesh.vertices), 1))
+    material = trimesh.visual.material.PBRMaterial(
+        baseColorTexture=Image.new("RGB", (4, 4), (225, 55, 35)),
+        roughnessFactor=.5, metallicFactor=0)
+    mesh.visual = trimesh.visual.TextureVisuals(uv=uv, material=material)
+    encountered = []
+    original = raster._shade_components
+
+    def record(color, norm, rough, metal, skin, lighting):
+        encountered.append((color.copy(), None if skin is None else skin.copy()))
+        return original(color, norm, rough, metal, skin, lighting)
+
+    monkeypatch.setattr(raster, "_shade_components", record)
+    body = trimesh.creation.icosphere(subdivisions=1)
+    eyes = trimesh.creation.icosphere(subdivisions=1, radius=.05)
+    eyes.apply_translation([0, -.8, 0])
+    mesh.apply_translation([0, 0, .05])
+    image = np.asarray(raster.render([body, eyes, mesh], (0, 0, 0), 0, (80, 100), portrait=True))
+    assert any(np.all(flag) and np.mean(color[:, 0]) > 3*np.mean(color[:, 1])
+               for color, flag in encountered if flag is not None)
+    assert np.any(image[:, :, 0].astype(int) > image[:, :, 1].astype(int) + 30)
+
+
+def test_lighting_presets_change_illumination_and_reject_unknown_preset():
+    import pytest
+    from img_sculptor.pipeline.raster import _shade_components
+
+    color = np.array([[.6, .4, .3]])
+    normal = np.array([[0., 0., 1.]])
+    skin = np.array([True])
+    samples = [_shade_components(color, normal, np.array([.5]), np.array([0.]),
+                                 skin, lighting=name)
+               for name in ("studio", "sun", "grazing")]
+    assert not np.allclose(samples[0][0], samples[1][0])
+    assert not np.allclose(samples[1][1], samples[2][1])
+    assert all(np.all(np.isfinite(x)) and np.all(x >= 0) for pair in samples for x in pair)
+    with pytest.raises(ValueError, match="Unknown lighting"):
+        render([trimesh.creation.icosphere(subdivisions=1)], (0, 0, 0), 0, (80, 100),
+               portrait=True, lighting="unknown")
+    with pytest.raises(ValueError, match="requires portrait"):
+        render([trimesh.creation.icosphere(subdivisions=1)], (0, 0, 0), 0, (80, 100),
+               closeup=True)
+
+
+def test_directional_occlusion_follows_the_light():
+    depth = np.ones((160, 160), dtype=np.float64)
+    mask = np.ones_like(depth, dtype=bool)
+    depth[75:86, 83:94] = .95
+    right = _directional_occlusion(depth, mask, 1., 1000., direction=(1., 0.), slope=.16)
+    left = _directional_occlusion(depth, mask, 1., 1000., direction=(-1., 0.), slope=.16)
+    assert right[80, 80] > .2
+    assert left[80, 80] < .01
+
+
+def test_lid_shading_stays_inside_visible_eyes():
+    from img_sculptor.pipeline.raster import _lid_contact
+
+    diffuse = np.ones((64, 96, 3), dtype=np.float32)
+    gloss = np.zeros_like(diffuse)
+    eyes = np.zeros(diffuse.shape[:2], dtype=bool)
+    _lid_contact(diffuse, gloss, eyes, 2000)
+    assert np.all(diffuse == 1) and not np.any(gloss)
+    eyes[18:46, 8:88] = True
+    _lid_contact(diffuse, gloss, eyes, 2000)
+    assert np.all(diffuse[~eyes] == 1) and not np.any(gloss[~eyes])
+    assert 0 < diffuse[18, 48, 0] < diffuse[45, 48, 0] < diffuse[32, 48, 0]
+    assert gloss[45, 48, 0] > .01 and gloss[18, 48, 0] == 0
+
+
+def test_skin_occlusion_shades_local_recesses_only():
+    from img_sculptor.pipeline.raster import _skin_occlusion
+
+    depth = 1. + np.indices((80, 80))[0]*.0001
+    visible = np.ones_like(depth, dtype=bool)
+    skin = np.zeros_like(visible)
+    skin[25:55, 25:55] = True
+    assert not np.any(_skin_occlusion(depth, visible, skin, 1000))
+    depth[38:43, 38:43] += .004
+    assert _skin_occlusion(depth, visible, skin, 1000)[40, 40] > .2
+    depth[38:43, 38:43] += .08
+    assert not np.any(_skin_occlusion(depth, visible, skin, 1000))
+    assert not np.any(_skin_occlusion(depth, visible, ~visible, 1000))

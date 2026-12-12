@@ -8,6 +8,7 @@ from typing import Dict
 
 import trimesh
 
+from img_sculptor.anatomy.face_surface import FaceSurface
 from img_sculptor.anatomy.materials import SkinTextureSet
 from img_sculptor.pipeline.glb_skinner import attach_skin_and_animation_to_glb
 
@@ -20,6 +21,7 @@ def export_asset_package(
     skeleton_mesh: trimesh.Trimesh,
     textures: SkinTextureSet,
     rig_data: Dict,
+    face_surface: FaceSurface | None = None,
 ) -> Dict[str, str]:
     """Export multi-layer GLB, individual OBJs, PBR texture maps, and rig JSON."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -43,7 +45,18 @@ def export_asset_package(
 
     # Assemble multi-layer glTF 2.0 Scene
     scene = trimesh.Scene()
-    scene.add_geometry(skin_mesh, node_name="skin", geom_name="skin_envelope")
+    glb_skin = skin_mesh
+    face_maps = {}
+    if face_surface is not None:
+        glb_skin = skin_mesh.copy()
+        glb_skin.visual = trimesh.visual.TextureVisuals(uv=face_surface.uv, material=skin_mesh.visual.material)
+        for key, image in {**face_surface.maps, "metallic_roughness": face_surface.material.metallicRoughnessTexture}.items():
+            path = tex_dir / f"face_{key}.png"
+            image.save(path, compress_level=2)
+            face_maps[key] = path
+            material_maps["face_" + key] = str(path)
+        face_maps["resolution"] = face_surface.maps["albedo"].width
+    scene.add_geometry(glb_skin, node_name="skin", geom_name="skin_envelope")
     scene.add_geometry(eyes_mesh, node_name="eyes", geom_name="human_eyes")
     scene.add_geometry(muscles_mesh, node_name="muscles", geom_name="musculature")
     scene.add_geometry(skeleton_mesh, node_name="skeleton", geom_name="skeleton")
@@ -51,7 +64,10 @@ def export_asset_package(
     glb_path = output_dir / "model.glb"
     glb_bytes = scene.export(file_type="glb", include_normals=True)
     glb_path.write_bytes(glb_bytes)
-    attach_skin_and_animation_to_glb(glb_path, rig_data)
+    attach_skin_and_animation_to_glb(
+        glb_path, rig_data, face_maps=face_maps,
+        face_triangles=face_surface.triangles if face_surface is not None else None,
+    )
 
     # Export individual editable OBJs
     skin_obj = output_dir / "skin.obj"

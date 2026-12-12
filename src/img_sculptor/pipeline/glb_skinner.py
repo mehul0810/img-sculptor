@@ -358,8 +358,8 @@ def _hm08_expression_deltas(vertices: np.ndarray, rig_data: Dict[str, Any]) -> D
         start = end
     source = _template()[key][:, :3].astype(np.float64)
     count = len(source)
-    lash_points = np.repeat(lash_paths().reshape(-1, 3), 4, axis=0) if key == "smooth" else []
-    lash_count = len(lash_points)
+    lashes = lash_paths() if key == "smooth" else None
+    lash_count = len(lashes)*lashes.shape[1]*4 if lashes is not None else 0
     if first is None or first + count + lash_count > last or last > len(vertices):
         raise ValueError("Head binding does not contain the expected topology")
     # Estimate axis scales from the mapped vertices. Existing image fitting
@@ -376,12 +376,14 @@ def _hm08_expression_deltas(vertices: np.ndarray, rig_data: Dict[str, Any]) -> D
         x, y, z = points.T
         ax = np.abs(x)
         front = np.clip((z-1.08)/.22, 0, 1)
-        eye = np.exp(-((ax-.308)/.157)**4) * front
+        # The lid margins meet over the cornea. Narrow the sweep toward
+        # both corners so the lower row cannot ride above the upper lashes.
+        eye = np.exp(-np.abs((ax-.326)/.143)**2.8) * front
         upper = np.exp(-((y-7.327)/.062)**2)
         lower = np.exp(-((y-7.238)/.048)**2)
         blink = np.zeros_like(points)
-        blink[:, 1] = eye*(-.095*upper+.042*lower)
-        blink[:, 2] = eye*.014*(upper+lower)
+        blink[:, 1] = eye*(-.082*upper+.024*lower)
+        blink[:, 2] = eye*(.015*upper+.006*lower)
         mouth = np.exp(-((ax/.36)**4))*np.exp(-((y-6.61)/.31)**4)*front
         jaw = np.zeros_like(points)
         jaw[:, 1] = -.035 * mouth * np.clip((6.64-y)/.13, 0, 1)
@@ -398,13 +400,23 @@ def _hm08_expression_deltas(vertices: np.ndarray, rig_data: Dict[str, Any]) -> D
 
     local = compute(source)
     if lash_count:
-        lash = compute(lash_points)
+        # Attach every ring of a strand to its root. Sampling the eyelid
+        # deformation at each tip independently stretches lashes on closure.
+        roots = lashes[:, :1, :]
+        lash = {name: np.broadcast_to(delta[:, None, :], lashes.shape).copy()
+                for name, delta in compute(roots[:, 0, :]).items()}
+        # The upper lashes sweep down over the eye as its lid closes.
+        upper = roots[:, :, 1] > 7.285
+        angle = np.where(upper, .86, .10)
+        dy, dz = np.moveaxis((lashes-roots)[:, :, 1:], -1, 0)
+        lash["blink"][:, :, 1] += (np.cos(angle)-1)*dy - np.sin(angle)*dz
+        lash["blink"][:, :, 2] += np.sin(angle)*dy + (np.cos(angle)-1)*dz
     result = {}
     for name, delta in local.items():
         data = np.zeros_like(vertices, dtype=np.float32)
         data[first:first+count] = delta * scale
         if lash_count:
-            data[first+count:first+count+lash_count] = lash[name] * scale
+            data[first+count:first+count+lash_count] = np.repeat(lash[name].reshape(-1, 3), 4, axis=0) * scale
         result[name] = data
     return result
 
@@ -453,7 +465,46 @@ def _build_facs_morph_deltas(vertices: np.ndarray, rig_data: Dict[str, Any]) -> 
     return deltas
 
 
-def attach_skin_and_animation_to_glb(glb_path: Path, rig_data: Dict[str, Any]) -> None:
+def _bind_face_material(doc, binary, mesh, triangle_mask, maps):
+    """Split only the indices. Both draws share the ordered rig and morph targets."""
+    (body,) = mesh["primitives"]
+    idx = body["indices"]
+    indices = _read_accessor(doc, binary, idx).reshape(-1, 3)
+    if triangle_mask.shape != (len(indices),) or triangle_mask.all() or not triangle_mask.any():
+        raise ValueError("Invalid face triangle selection.")
+    accessor = doc["accessors"][idx]
+    view = doc["bufferViews"][accessor["bufferView"]]
+    if view.get("byteStride") or accessor.get("byteOffset") or view["byteLength"] != indices.nbytes:
+        raise ValueError("Expected a tightly packed, dedicated index buffer.")
+    offset = view.get("byteOffset", 0)
+    rest, head = indices[~triangle_mask], indices[triangle_mask]
+    binary[offset:offset+indices.nbytes] = rest.tobytes() + head.tobytes()
+    accessor.update(count=rest.size, min=[int(rest.min())], max=[int(rest.max())])
+    head_index = len(doc["accessors"])
+    doc["accessors"].append(dict(accessor, byteOffset=rest.nbytes, count=head.size,
+                                 min=[int(head.min())], max=[int(head.max())]))
+
+    def embed(name):
+        image_index = len(doc["images"])
+        data = maps[name].read_bytes()
+        doc["images"].append({"name": "face_" + name, "mimeType": "image/png",
+                              "bufferView": _append_bin(doc, binary, data)})
+        doc["textures"].append({"source": image_index})
+        return {"index": len(doc["textures"]) - 1}
+
+    face_index = len(doc["materials"])
+    doc["materials"].append({
+        "name": "facial_skin",
+        "pbrMetallicRoughness": {"baseColorTexture": embed("albedo"), "metallicFactor": 0.,
+                                 "roughnessFactor": 1., "metallicRoughnessTexture": embed("metallic_roughness")},
+        "normalTexture": embed("normal"),
+    })
+    mesh["primitives"].append(dict(body, indices=head_index, material=face_index))
+    mesh.setdefault("extras", {})["face_resolution"] = maps["resolution"]
+
+
+def attach_skin_and_animation_to_glb(glb_path: Path, rig_data: Dict[str, Any], *,
+                                     face_triangles=None, face_maps=None) -> None:
     """Inject bone-segment skinning, FACS morph targets, and walk+shoulder-bend animation into GLB."""
     bones = rig_data["bones"]
     gltf_json, bin_buf = _read_glb(glb_path)
@@ -594,6 +645,8 @@ def attach_skin_and_animation_to_glb(glb_path: Path, rig_data: Dict[str, Any]) -
     if morph_names:
         mesh["weights"] = [0.0] * len(morph_names)
         mesh.setdefault("extras", {})["targetNames"] = morph_names
+    if face_triangles is not None:
+        _bind_face_material(gltf_json, bin_buf, mesh, face_triangles, face_maps)
 
     # Bind eyes rigidly to head bone
     head_bone_idx = next(i for i, b in enumerate(bones) if b["name"] == "head")

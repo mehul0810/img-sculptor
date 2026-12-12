@@ -6,6 +6,7 @@ import asyncio
 import tempfile
 import uuid
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
@@ -132,6 +133,10 @@ async def generate(
     muscle_mass: float | None = Form(None, ge=0, le=1),
     body_fat: float | None = Form(None, ge=0.05, le=0.45),
     skin_melanin: float | None = Form(None, ge=0, le=1),
+    pore_detail: float | None = Form(None, ge=0, le=1),
+    skin_template: Literal["auto", "adult_a", "adult_b", "mature"] | None = Form(None),
+    skin_seed: int | None = Form(None, ge=0, le=2**31 - 1),
+    face_resolution: Literal["1024", "2048", "4096", "8192"] | None = Form(None),
     pose: PosePreset | None = Form(None),
     image: UploadFile | None = File(None),
     front: UploadFile | None = File(None),
@@ -139,11 +144,15 @@ async def generate(
     back: UploadFile | None = File(None),
     held_out: UploadFile | None = File(None),
 ):
+    if mode == GeneratorMode.MANNEQUIN and (skin_template or skin_seed is not None or face_resolution):
+        raise HTTPException(422, detail="Dedicated face options require auto or clothed mode.")
     job_id = uuid.uuid4().hex
     overrides = {
         key: value for key, value in {
             "height_cm": height_cm, "muscle_mass": muscle_mass, "body_fat": body_fat,
             "skin_melanin": skin_melanin, "pose": pose,
+            "pore_detail": pore_detail, "skin_template": skin_template, "skin_seed": skin_seed,
+            "face_resolution": int(face_resolution) if face_resolution else None,
         }.items() if value is not None
     }
     with tempfile.TemporaryDirectory(prefix="img-sculptor-upload-") as directory:

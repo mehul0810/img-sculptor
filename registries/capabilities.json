@@ -33,7 +33,7 @@
     },
     "pbr_skin_materials": {
       "status": "verified",
-      "description": "Combines a recolored facial pigment template with procedural PBR skin maps (albedo with melanin/hemoglobin/pores, micro-normal, roughness, subsurface thickness) and eye iris/sclera textures."
+      "description": "Three packaged pigment charts and a filtered cheek height sample blended with procedural detail. High uses 2K, Ultra and Production use 4K. Optional 8K output. The GLB embeds separate face textures on the same rig."
     },
     "rig_and_pose": {
       "status": "verified",
@@ -41,7 +41,7 @@
     },
     "multi_angle_render": {
       "status": "verified",
-      "description": "In-process CPU renderer with texture filtering, metallic and roughness channels, normal maps, depth shading and separate eyes. Higher profiles include a portrait."
+      "description": "Native CPU renderer with separate diffuse skin scattering and GGX reflections. Ultra and Production clothed models include studio, sun and grazing close-ups."
     },
     "metal4_metalfx_acceleration": {
       "status": "verified",

@@ -65,6 +65,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Quality profile (defaults to hardware-recommended)",
     )
+    p_create.add_argument("--face-resolution", type=int, choices=[1024, 2048, 4096, 8192],
+                          help="Dedicated facial map edge in pixels. 8K requires extra RAM and disk space.")
+    p_create.add_argument("--skin-template", choices=["auto", "adult_a", "adult_b", "mature"],
+                          help="Choose a packaged base pigment pattern for the clothed model")
+    p_create.add_argument("--skin-seed", type=int, help="Reproducible variation in pores and pigment (0 through 2147483647)")
+    p_create.add_argument("--pore-detail", type=float, help="Pore strength from 0 to 1")
     p_create.add_argument("--output", required=True, help="Output asset package directory")
     p_create.add_argument("--json", action="store_true", help="Output structured JSON")
 
@@ -106,6 +112,15 @@ def main(argv: list[str] | None = None) -> int:
         from img_sculptor.pipeline.harness import create_asset
 
         q = QualityProfile(args.quality) if args.quality else None
+        overrides = {field: getattr(args, field) for field in
+                     ("face_resolution", "skin_template", "skin_seed", "pore_detail")
+                     if getattr(args, field) is not None}
+        if args.mode == "mannequin" and overrides.keys() - {"pore_detail"}:
+            p_create.error("Dedicated face options require auto or clothed mode.")
+        if args.pore_detail is not None and not 0 <= args.pore_detail <= 1:
+            p_create.error("--pore-detail must be between 0 and 1.")
+        if args.skin_seed is not None and not 0 <= args.skin_seed < 2**31:
+            p_create.error("--skin-seed must be between 0 and 2147483647.")
         views = {
             k: v for k, v in {
                 "front": args.front or args.image,
@@ -120,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
             image_path=args.front or args.image,
             views=views or None,
             quality=q,
+            explicit_overrides=overrides,
             render_backend=args.render_backend,
             mode=args.mode,
             reference_origin=args.reference_origin,

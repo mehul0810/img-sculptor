@@ -33,7 +33,24 @@ The current `auto` and `clothed` modes use one outdoor outfit with a fitted jack
 
 The fitter estimates colors from a bounded upright front silhouette. Explicit garment color words take priority. The `reference_analysis.observed.upper_region_sample_rgb` field records the pixel sample. Look under `reference_analysis.inferred` for `skin_sample_found`, `sampled_skin_rgb` and `clothing_palette`. Earlier packages placed the first two fields under `observed`. Lighting, crop and pose affect estimates. For isolated upright subjects at least 380 pixels tall after thumbnailing, the front view can adjust eye spacing, eye height and mouth height. The side contour can adjust nose projection. These heuristic offsets are saved under `reference_analysis.inferred.face_template_offsets`. Absent or unreliable features keep template values. Side orientation is estimated from foot projection and defaults to right-facing when ambiguous.
 
-High and above add tapered hair strands and upper lashes, subdivided facial geometry and supersampled portraits with approximate screen-space skin diffusion. Skin and anatomy share one template across subjects. Four local expression targets are approximate. Clothing uses a bounded gravity and stretch adjustment against an inset proxy in the rest pose. The walk clip exercises joint weights. Animated cloth, collision-free motion, natural expressions, identity matching and photorealism remain unverified.
+High and above add tapered hair strands, upper and lower lashes, subdivided facial geometry and supersampled portraits. The head template includes slight asymmetry, eyelid folds and rounded inner eye corners. These details are priors shared across subjects. Four local expression targets are approximate. Clothing uses a bounded gravity and stretch adjustment against an inset proxy in the rest pose. The walk clip exercises joint weights. Animated cloth, collision-free motion, natural expressions, identity matching and photorealism remain unverified.
+
+## Face materials and lighting
+
+High uses dedicated 2048 × 2048 face maps for clothed characters. Ultra and Production use 4096 × 4096 and add three 768 × 640 close-ups under studio, sun and grazing light. These are fixed camera-space lighting presets in the native renderer. Draft and Balanced use the original atlas unless you choose a separate resolution, a named pigment template or a nondefault skin seed.
+
+```sh
+img-sculptor create --prompt "Fictional adult hiker, olive jacket, hazel eyes" \
+  --quality ultra --skin-template adult_a --skin-seed 42 --pore-detail 0.65 \
+  --output ./outputs/portrait-study --json
+```
+
+- Use `--face-resolution` with 1024, 2048, 4096 or 8192 to override the profile. The 8K option can use several GiB of RAM and generates large files.
+- Choose `adult_a`, `adult_b` or `mature` with `--skin-template`. The default `auto` uses the mature chart from age 45, then adult B for a dimorphism parameter above 0.65 and adult A otherwise. This is a styling heuristic.
+- `--skin-seed` accepts integers from 0 to 2147483647. `--pore-detail` ranges from 0 to 1 and scales relief and roughness. At zero, pigment variation and creases remain. Studio exposes template and pore strength. The local generation API also accepts `skin_seed` and `face_resolution`.
+- The GLB uses a separate head material with embedded base color, tangent-space normals and packed roughness. Both skin primitives share one rig and four expression controls. The editable OBJ retains a lower-resolution combined atlas.
+- The textures folder includes relative melanin, hemoglobin, pigment and height fields. Height drives normal detail. These fields have no measured concentrations or physical depth calibration. Each pigment chart contains 700 × 576 source samples. The generator combines seeded pores with a [512 × 512 cheek sample from a 4K height map](src/img_sculptor/resources/anatomy.md#skin-relief). Larger output maps cannot recover a subject's actual skin texture from a reference.
+- The native renderer scatters diffuse light separately from surface reflections. The grazing sheen approximates fine hair. Eyebrow hairs are painted strokes. Native portraits use visible surface depth to shade folds and the eye shape to place lid shadows and a narrow lower reflection. The exported eye material includes a glossy texture band. Other GLB viewers supply their own lighting and may display these materials differently.
 
 ## Reference workflow
 

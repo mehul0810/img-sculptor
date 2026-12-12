@@ -83,7 +83,7 @@ def readiness_checks() -> dict[str, bool]:
             checks[distribution] = True
     studio = Path(__file__).resolve().parents[1] / "resources" / "studio"
     checks["anatomy_resources"] = all((studio.parent / name).is_file()
-                                      for name in ("head.npz", "hand.npz"))
+                                      for name in ("head.npz", "hand.npz", "pigments.npz", "skin_relief.npz"))
     checks["studio_resources"] = all((studio / path).is_file() for path in (
         "index.html", "vendor/build/three.module.min.js", "vendor/build/three.core.min.js",
         "vendor/controls/OrbitControls.js", "vendor/loaders/GLTFLoader.js", "vendor/utils/BufferGeometryUtils.js",

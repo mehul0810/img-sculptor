@@ -79,7 +79,10 @@ def build_clothed_human_mesh(
     uv = []
     bindings = []
     end = 0
+    face_range = None
     for region, mesh, local in parts:
+        if region == "face":
+            face_range = [end, end + len(mesh.vertices)]
         uv.append(atlas_uv(region, local))
         if "surface_bindings" in mesh.metadata:
             bindings.extend([end+stop, name] for stop, name in mesh.metadata["surface_bindings"])
@@ -94,7 +97,7 @@ def build_clothed_human_mesh(
     combined = trimesh.util.concatenate([mesh for _, mesh, _ in parts])
     combined.visual = trimesh.visual.TextureVisuals(uv=np.vstack(uv))
     combined.metadata.clear()
-    combined.metadata.update(surface_bindings=bindings, surface_layout=SURFACE_LAYOUT,
+    combined.metadata.update(surface_bindings=bindings, surface_layout=SURFACE_LAYOUT, face_range=face_range,
                              subsurface_scattering=genome.subsurface_scattering)
     return combined, eyes
 

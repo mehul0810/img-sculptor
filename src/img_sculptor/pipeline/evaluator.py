@@ -124,7 +124,7 @@ def evaluate_asset(
     glb_valid = glb_path.exists() and glb_path.stat().st_size > 1024
     surface_info = None
     if SURFACE_LAYOUT in (surface_layout, rig_data.get("surface_layout"), skin_mesh.metadata.get("surface_layout")):
-        surface_info = inspect_surface_materials(glb_path)
+        surface_info = inspect_surface_materials(glb_path, expected_face_size=rig_data.get("face_resolution"))
         if surface_info["ok"]:
             passed.append("L2_embedded_surface_materials")
         else:

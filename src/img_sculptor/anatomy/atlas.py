@@ -43,7 +43,7 @@ def generate_clothed_textures(genome, clothing, size=512, seed=42):
     rng = np.random.default_rng(seed)
     skin = _skin_base_rgb(genome)
     coat = np.array(clothing.jacket_rgb)
-    hair = np.array(clothing.hair_rgb) * .76
+    hair = np.array(clothing.hair_rgb) * .84
     # sRGB albedo, linear roughness, metal content and height variation.
     materials = {
         "face": (skin, .49, 0, .08),
@@ -89,11 +89,30 @@ def generate_clothed_textures(genome, clothing, size=512, seed=42):
                 relief += twill
                 pigment += 4*twill
             elif name == "hair":
-                phase = (col + .014*width*np.sin(row*5/width+col*7/width))
-                fibers = np.sin(phase*1.66)+.5*np.sin(phase*.86)+.33*np.sin(phase*.39)
-                pigment += 8*fibers + 2*np.sin(phase*.30)
-                relief += .68*fibers
-            albedo[tile] = np.clip(np.asarray(base)+pigment[..., None], 0, 255)
+                # Gently curved, uneven fiber groups on the swept scalp UVs.
+                # The lower contrast keeps coarse mip levels from reading as
+                # uniformly spaced black grooves across the whole head.
+                phase = col + .016*width*np.sin(row*4.2/width+col*5.3/width)
+                fibers = (np.sin(phase*1.66 + .2*np.sin(row/17))
+                          + .42*np.sin(phase*.87+row/37)
+                          + .26*np.sin(phase*.41-row/79))
+                pigment += (4.6+1.1*np.sin(phase*.045))*fibers + 1.8*np.sin(phase*.19)
+                relief += .38*fibers
+            color = np.asarray(base)+pigment[..., None]
+            if name == "brow":
+                # Fine lash tips transmit more of the surrounding lid color.
+                tint = .48*np.clip(1-row/width, 0, 1)**1.5
+                color = color*(1-tint[..., None]) + skin*tint[..., None]
+            if name == "hair":
+                # The first UV row lies at the hairline and at the bases of
+                # the swept locks. A narrow mottled transition lets some
+                # scalp color show through the dense root area.
+                roots = np.clip((row/width-.89)/.10, 0, 1)
+                roots *= np.clip(.46 + .07*broad, .25, .60)
+                roots *= np.clip(.52 + .32*np.sin(phase*.93)
+                                 + .18*np.sin(phase*.37 + row*.012), 0, 1)
+                color = color*(1-roots[..., None]) + skin*roots[..., None]
+            albedo[tile] = np.clip(color, 0, 255)
             dy, dx = np.gradient(relief * strength)
             xyz = np.stack((-dx, -dy, np.ones_like(dx)), axis=-1)
             xyz /= np.linalg.norm(xyz, axis=-1, keepdims=True)

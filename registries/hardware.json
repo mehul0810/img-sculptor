@@ -6,16 +6,18 @@
       "os": "Darwin",
       "min_ram_gb": 24,
       "recommended_quality": "ultra",
-      "max_texture_resolution": 2048,
-      "mesh_subdivisions": 3
+      "max_texture_resolution": 4096,
+      "mesh_subdivisions": 3,
+      "default_face_resolution": 4096
     },
     "apple_silicon_16gb": {
       "arch": "arm64",
       "os": "Darwin",
       "min_ram_gb": 12,
       "recommended_quality": "high",
-      "max_texture_resolution": 1024,
-      "mesh_subdivisions": 2
+      "max_texture_resolution": 2048,
+      "mesh_subdivisions": 2,
+      "default_face_resolution": 2048
     },
     "cpu_standard": {
       "arch": "any",
@@ -23,7 +25,8 @@
       "min_ram_gb": 4,
       "recommended_quality": "balanced",
       "max_texture_resolution": 1024,
-      "mesh_subdivisions": 2
+      "mesh_subdivisions": 2,
+      "default_face_resolution": null
     }
   }
 }

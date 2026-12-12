@@ -22,7 +22,7 @@ class SkinTextureSet:
 
 
 _IRIS_RGB = {
-    "hazel": (118, 98, 52),
+    "hazel": (100, 85, 54),
     "brown": (82, 50, 30),
     "blue": (62, 114, 168),
     "green": (66, 122, 82),
@@ -120,37 +120,99 @@ def create_skin_material(genome: AnatomyGenome, textures: SkinTextureSet) -> tri
 
 
 def create_eye_material(genome: AnatomyGenome) -> trimesh.visual.material.PBRMaterial:
-    """Create a glossy wet ocular PBR material with procedural iris."""
-    rgb = _IRIS_RGB.get(genome.iris_hue.lower(), _IRIS_RGB["hazel"])
-    size = 128
-    yy, xx = np.mgrid[0:size, 0:size]
-    cx, cy = size / 2.0, size / 2.0
-    r = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) / (size / 2.0)
+    """Generate a local eye texture with a soft limbus and fine iris fibres.
 
-    tex = np.full((size, size, 3), 242, dtype=np.float32)  # sclera
-    # Darken the sclera around the canthi and under the upper eyelid.
-    shade = np.clip(.86 - .29*r**2 - .54*np.maximum(0, (cy-yy)/cy), .40, 1)
-    tex[...] = shade[..., None]*np.array([203, 196, 191])
+    Both eyes deliberately use the same generated texture and optical UV origin.
+    It is an anatomical prior and does not claim a reference match.
+    """
+    from PIL import ImageDraw, ImageFilter
+    from scipy.ndimage import gaussian_filter1d
 
-    iris_mask = r < 0.445
-    pupil_mask = r < 0.20
-    limbus_mask = (r >= 0.40) & (r < 0.455)
+    rgb = np.asarray(_IRIS_RGB.get(genome.iris_hue.lower(), _IRIS_RGB["hazel"]), dtype=np.float32)
+    size = 1024
+    yy, xx = np.indices((size, size), dtype=np.float32)
+    x, y = (xx+.5)/(size*.5)-1, (yy+.5)/(size*.5)-1
+    r = np.hypot(x, y)
+    theta = np.arctan2(y, x)
+    rng = np.random.default_rng(1229)
+    # Bend fibres with radial variation instead of extending straight rays
+    # from pupil to limbus. Angular sampling remains continuous at the wrap.
+    warped_theta = theta + .035*np.sin(16*r+theta*3) + .014*np.sin(36*r+theta*7)
+    angle = ((warped_theta+np.pi) * (4096/(2*np.pi))) % 4096
+    index = angle.astype(np.int32)
+    frac = angle-index
+    def angular(sigma):
+        signal = gaussian_filter1d(rng.normal(size=4096), sigma, mode='wrap')
+        signal /= max(float(np.std(signal)), 1e-6)
+        return (signal[index]*(1-frac) + signal[(index+1)%4096]*frac).astype(np.float32)
 
-    theta = np.arctan2(yy - cy, xx - cx)
-    fibers = (.77 + .10*np.sin(theta*37 + r*24) + .08*np.sin(theta*68-r*7)
-              + .075*np.sin(theta*21 + r*14)) * np.clip(1+.33*(yy-cy)/cy, .65, 1.3)
+    broad, fine, filaments = angular(70), angular(12), angular(3)
+    # Sclera is lightly warm, with a gentle transition near the iris and
+    # perimeter. Illumination and the corneal highlight remain renderer-owned.
+    tint = np.clip((r-.45)/.6, 0, 1)
+    sclera = np.empty((size, size, 3), dtype=np.float32)
+    for i, (mid, edge) in enumerate(zip((191, 187, 181), (168, 148, 143))):
+        sclera[..., i] = mid + (edge-mid)*tint**1.5
 
-    for c in range(3):
-        tex[..., c] = np.where(iris_mask, rgb[c] * fibers, tex[..., c])
-        tex[..., c] = np.where(limbus_mask, rgb[c] * 0.45, tex[..., c])
-        tex[..., c] = np.where(pupil_mask, 10.0, tex[..., c])
+    vessel_layer = Image.new('L', (size, size))
+    draw = ImageDraw.Draw(vessel_layer)
+    # Small, asymmetrical branching paths remain restricted to the sclera.
+    for _ in range(46):
+        a = rng.uniform(-np.pi, np.pi)
+        start = rng.uniform(.63, .98)
+        length = rng.uniform(.08, .30)
+        steps = 18
+        p = np.linspace(0, 1, steps)
+        rr = start-length*p
+        aa = a + rng.uniform(-.24, .24)*p + .012*np.sin(p*9+rng.uniform(0, 6))
+        coords = [((.5+.5*rr[k]*np.cos(aa[k]))*size,
+                   (.5+.5*rr[k]*np.sin(aa[k]))*size) for k in range(steps)]
+        draw.line(coords, fill=int(rng.uniform(30, 78)), width=int(rng.integers(1, 4)))
+    vessels = np.asarray(vessel_layer.filter(ImageFilter.GaussianBlur(.8)), dtype=np.float32)/255
+    vessels *= np.clip((r-.455)/.06, 0, 1)
+    sclera -= vessels[...,None]*[55, 79, 72]
 
-    img = Image.fromarray(np.clip(tex, 0, 255).astype(np.uint8))
+    iris_r = .445 + .0035*broad + .0015*fine
+    # Blend the outer boundary rather than painting a uniformly black ring.
+    soft_iris = np.clip((iris_r+.012-r)/.024, 0, 1)
+    radial = np.clip((r-.14)/(.445-.14), 0, 1)
+    # Break up the long radial structure with curved, interleaved fibres.
+    fibres = (.96 + .075*broad + .078*fine + .057*filaments
+              + .064*np.sin(39*radial + broad*1.4 + fine*1.8)
+              + .025*np.sin(73*radial + fine*2.3))
+    # A warm inner collarette is most apparent in light and hazel eyes.
+    collarette = np.exp(-((r-.205)/.048)**2) * np.clip(.68+.1*broad, .35, .95)
+    limbus = np.clip((r-.36)/.085, 0, 1)
+    iris = np.empty_like(sclera)
+    for i in range(3):
+        iris[...,i] = np.clip(rgb[i]*fibres*(1-.55*limbus) + collarette*(24, 10, -5)[i], 0, 255)
+    color = sclera*(1-soft_iris[...,None]) + iris*soft_iris[...,None]
+    pupil = np.clip((.162-r)/.008, 0, 1)
+    color = color*(1-pupil[...,None]) + np.array([6, 7, 7])*pupil[...,None]
+    # Soft upper-lid shadow is intentionally small so the material remains
+    # usable in ordinary glTF viewers with their own lights.
+    upper_shadow = 1 - .40*np.clip((.09-y)/.41, 0, 1)
+    upper_shadow *= 1 - .26*np.clip((np.abs(x)-.48)/.37, 0, 1)
+    color *= upper_shadow[...,None]
+    img = Image.fromarray(np.clip(color, 0, 255).astype(np.uint8))
+
+    # A narrow lower wet band changes reflection only. It follows the
+    # approximate visible eyelid contour and stays within the eye UV chart.
+    # There is no separate tear-meniscus mesh or tracked eyelid simulation.
+    lower_edge = .32*np.sqrt(np.maximum(0, 1-(x/.82)**2))
+    ends = np.clip((.82-np.abs(x))/.10, 0, 1)
+    wet = np.exp(-((y-(lower_edge-.012))/.014)**2)*ends
+    roughness = np.clip(.085-.067*wet, .018, .085)
+    roughness_image = Image.fromarray(np.asarray(roughness*255, dtype=np.uint8))
+    packed = Image.merge('RGB', (
+        Image.new('L', (size, size), 255), roughness_image, Image.new('L', (size, size), 0)
+    ))
     return trimesh.visual.material.PBRMaterial(
         name="human_eye_pbr",
         baseColorTexture=img,
+        metallicRoughnessTexture=packed,
         metallicFactor=0.0,
-        roughnessFactor=0.08,
+        roughnessFactor=1.0,
     )
 
 

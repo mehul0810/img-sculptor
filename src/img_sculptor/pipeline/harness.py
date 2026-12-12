@@ -17,6 +17,7 @@ import numpy as np
 import trimesh
 
 from img_sculptor.anatomy.atlas import SURFACE_LAYOUT
+from img_sculptor.anatomy.face_surface import PIGMENTS, build_face_surface, face_size
 from img_sculptor.anatomy.clothed_fitter import (
     build_clothed_human_mesh,
     fit_mesh_to_multiview_silhouettes,
@@ -214,7 +215,7 @@ def _build_package(
         elif previous is not None:
             face_fit = bounded_offsets(ref_analysis.inferred.get("face_template_offsets"))
         ref_analysis.inferred["face_template_offsets"] = face_fit
-        ref_analysis.inferred["anatomical_template"] = "hm08_head_hands_v2"
+        ref_analysis.inferred["anatomical_template"] = "hm08_head_hands_v3"
         ref_analysis.inferred["garment_drape"] = "rest_pose_inset_proxy"
         ref_analysis.inferred["surface_layout"] = SURFACE_LAYOUT
         ref_analysis.inferred["outfit_template"] = "outdoor_jacket_trousers_boots"
@@ -273,6 +274,21 @@ def _build_package(
         )
         textures_override = None
 
+    # Synthesize the head before creating the fallback atlas material, which
+    # copies the roughness channel into a packed metallic-roughness texture.
+    face_surface = None
+    if use_clothed_fitter and (size := face_size(genome, profile)):
+        face_surface = build_face_surface(skin_mesh, genome, size, textures_override)
+        rig_data["face_resolution"] = size
+        ref_analysis.inferred["face_material"] = {
+            "resolution": size, "template": face_surface.template,
+            "seed": genome.skin_seed, "pore_detail": genome.pore_detail,
+            "detail_source": "procedural_with_height_sample" if genome.pore_detail else "procedural",
+        }
+        note = "Facial asymmetry, pigment, wrinkles, pores and skin reflection are template-based estimates."
+        if note not in ref_analysis.limitations:
+            ref_analysis.limitations.append(note)
+
     # 4. Synthesize procedural PBR materials
     textures = _apply_materials(
         skin_mesh, eyes_mesh, muscles_mesh, skeleton_mesh, genome, budget.texture_size, textures_override=textures_override
@@ -280,7 +296,8 @@ def _build_package(
 
     # 5. Export package (with genuine skinning, TANGENT VEC4, FACS morphs, and animation)
     artifacts = export_asset_package(
-        out_path, skin_mesh, eyes_mesh, muscles_mesh, skeleton_mesh, textures, rig_data
+        out_path, skin_mesh, eyes_mesh, muscles_mesh, skeleton_mesh, textures, rig_data,
+        face_surface=face_surface,
     )
     if generated_refs is not None:
         for rk, rv in generated_refs.views.items():
@@ -299,8 +316,10 @@ def _build_package(
 
     # 6. Render the same material bindings exported to the model.
     base_rgb = tuple(float(c) for c in _skin_base_rgb(genome))
+    preview_skin, preview_face = (face_surface.preview_meshes(skin_mesh)
+                                  if face_surface is not None else (skin_mesh, None))
     render_paths, metalfx_used, render_backend_used = render_multiview_previews(
-        skin_mesh,
+        preview_skin,
         base_rgb=base_rgb,
         output_dir=out_path,
         resolution=budget.render_resolution,
@@ -310,6 +329,7 @@ def _build_package(
         render_backend=render_backend,
         glb_path=Path(artifacts["glb"]),
         eyes_mesh=eyes_mesh,
+        face_mesh=preview_face,
     )
     for k, v in render_paths.items():
         artifacts[f"render_{k}"] = v
@@ -349,11 +369,17 @@ def _build_package(
     if use_clothed_fitter:
         provenance["template_data"] = {
             "anatomy": "MakeHuman hm08 head and hand extracts",
-            "pigment": "MakeHuman system young_caucasian_female facial albedo region",
+            "pigment": "MakeHuman system " + PIGMENTS[face_surface.template if face_surface else "adult_a"] + " facial albedo region",
             "license": "CC0-1.0",
             "head_topology": rig_data["head_topology"],
             "source": "https://www.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html",
         }
+        if face_surface is not None and genome.pore_detail:
+            provenance["skin_relief"] = {
+                "source": "https://github.com/Upliner/CharMorph-Vitruvian/blob/c252d1fc7f00ba59d87b66b3d32fa3471fc6ee44/textures/4K/Skin_Height.1001.exr",
+                "license": "CC0-1.0",
+                "sample": "512 x 512 filtered cheek height field",
+            }
     provenance["reference_source"] = reference_source
     provenance["reference_hashes"] = input_hashes
     manifest = AssetPackageManifest(
@@ -389,6 +415,16 @@ def _evaluate_package(pkg: Path, *, genome, render_paths, **reference) -> Qualit
     glb_path = pkg / "model.glb"
     try:
         geoms = trimesh.load(glb_path, force="scene", process=False).geometry
+        # Trimesh expands the two material primitives into separate meshes.
+        # They share one vertex accessor, including unreferenced positions.
+        # Restore their index union for geometric checks and silhouette scores.
+        skin = geoms.get("skin_envelope")
+        if skin is not None and skin.metadata.get("face_resolution"):
+            head = next((m for m in geoms.values()
+                         if getattr(getattr(m.visual, "material", None), "name", None) == "facial_skin"), None)
+            if head is None or head is skin or not np.array_equal(head.vertices, skin.vertices):
+                raise ValueError("Missing or inconsistent facial surface.")
+            skin.faces = np.vstack((skin.faces, head.faces))
     except (ValueError, OSError, KeyError, IndexError, TypeError, struct.error):
         geoms = {}
     rig_path = pkg / "rig.json"

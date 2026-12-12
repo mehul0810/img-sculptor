@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -72,6 +72,9 @@ class AnatomyGenome(BaseModel):
     skin_melanin: float = Field(default=0.35, ge=0.0, le=1.0)
     skin_undertone_warmth: float = Field(default=0.55, ge=0.0, le=1.0)
     pore_detail: float = Field(default=0.65, ge=0.0, le=1.0)
+    face_resolution: Literal[1024, 2048, 4096, 8192] | None = None
+    skin_template: Literal["auto", "adult_a", "adult_b", "mature"] = "auto"
+    skin_seed: int = Field(default=42, ge=0, le=2**31 - 1)
     subsurface_scattering: float = Field(default=0.70, ge=0.0, le=1.0)
     iris_hue: str = Field(default="hazel", description="hazel, brown, blue, green, amber, grey")
 

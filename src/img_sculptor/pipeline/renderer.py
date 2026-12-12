@@ -20,11 +20,20 @@ def _render_mesh_view(
     albedo_img: Optional[Image.Image] = None,
     eyes_mesh: Optional[trimesh.Trimesh] = None,
     portrait: bool = False,
+    *,
+    face_mesh: Optional[trimesh.Trimesh] = None,
+    lighting: str = "studio",
+    closeup: bool = False,
 ) -> Image.Image:
     """Render a textured mesh with a bounded in-process tiled rasterizer."""
     from img_sculptor.pipeline.raster import render
     meshes = [mesh] + ([eyes_mesh] if eyes_mesh is not None else [])
-    return render(meshes, base_rgb, yaw_deg, resolution, albedo_img, portrait=portrait)
+    if face_mesh is not None:
+        if eyes_mesh is None:
+            raise ValueError("Dedicated face previews require the eye mesh.")
+        meshes.append(face_mesh)
+    return render(meshes, base_rgb, yaw_deg, resolution, albedo_img, portrait=portrait,
+                  lighting=lighting, closeup=closeup)
 
 
 def render_silhouette_mask(
@@ -172,6 +181,7 @@ def render_multiview_previews(
     render_backend: str = "auto",
     glb_path: Optional[Path] = None,
     eyes_mesh: Optional[trimesh.Trimesh] = None,
+    face_mesh: Optional[trimesh.Trimesh] = None,
 ) -> Tuple[Dict[str, str], bool, str]:
     """Render front, 3/4, side profile, and back PNGs. Works fully with or without Blender."""
     renders_dir = output_dir / "renders"
@@ -192,13 +202,22 @@ def render_multiview_previews(
     paths: Dict[str, str] = {}
     for name, yaw in views.items():
         out_path = renders_dir / f"{name}.png"
-        img = _render_mesh_view(skin_mesh, base_rgb, yaw_deg=yaw, resolution=resolution, albedo_img=albedo_img, eyes_mesh=eyes_mesh)
+        img = _render_mesh_view(skin_mesh, base_rgb, yaw_deg=yaw, resolution=resolution,
+                                albedo_img=albedo_img, eyes_mesh=eyes_mesh, face_mesh=face_mesh)
         img.save(out_path)
         paths[name] = str(out_path)
 
     if eyes_mesh is not None and resolution[1] >= 768:
         portrait_path = renders_dir / "portrait.png"
         _render_mesh_view(skin_mesh, base_rgb, 0.0, resolution, albedo_img,
-                          eyes_mesh=eyes_mesh, portrait=True).save(portrait_path)
+                          eyes_mesh=eyes_mesh, portrait=True, face_mesh=face_mesh).save(portrait_path)
         paths["portrait"] = str(portrait_path)
+    if face_mesh is not None and resolution[1] >= 1280:
+        for light in ("studio", "sun", "grazing"):
+            name = "face_" + light
+            path = renders_dir / f"{name}.png"
+            _render_mesh_view(skin_mesh, base_rgb, 0., (768, 640), albedo_img,
+                              eyes_mesh, portrait=True, face_mesh=face_mesh,
+                              lighting=light, closeup=True).save(path)
+            paths[name] = str(path)
     return paths, False, "software_pbr"

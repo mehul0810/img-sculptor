@@ -87,6 +87,22 @@
       <div><label>Skin Melanin <span id="v_melanin">0.35</span></label><input type="range" id="melanin" min="0.05" max="0.95" step="0.05" value="0.35" /></div>
     </div>
 
+    <div class="card">
+      <div>
+        <label for="skinTemplate">Facial pigmentation</label>
+        <select id="skinTemplate">
+          <option value="auto">Automatic</option>
+          <option value="adult_a">Adult A</option>
+          <option value="adult_b">Adult B</option>
+          <option value="mature">Mature</option>
+        </select>
+      </div>
+      <div>
+        <label for="poreDetail">Pore detail <span id="v_poreDetail">0.65</span></label>
+        <input type="range" id="poreDetail" min="0" max="1" step="0.05" value="0.65" />
+      </div>
+      <div class="sub">High uses 2K face maps. Ultra uses 4K.</div>
+    </div>
     <button id="generateBtn">Generate Skinned 3D Character</button>
 
     <div class="card">
@@ -102,8 +118,8 @@
       <div class="grid2">
         <label class="layer-toggle"><input type="checkbox" id="chk_skin" checked /> Skin</label>
         <label class="layer-toggle"><input type="checkbox" id="chk_eyes" checked /> Eyes</label>
-        <label class="layer-toggle"><input type="checkbox" id="chk_muscles" checked /> Muscles</label>
-        <label class="layer-toggle"><input type="checkbox" id="chk_skeleton" checked /> Skeleton</label>
+        <label class="layer-toggle"><input type="checkbox" id="chk_muscles" /> Muscles</label>
+        <label class="layer-toggle"><input type="checkbox" id="chk_skeleton" /> Skeleton</label>
       </div>
       <div><label>Skin Opacity <span id="v_xray">1.00</span></label><input type="range" id="xray" min="0.05" max="1.0" step="0.05" value="1.0" /></div>
     </div>
@@ -158,16 +174,19 @@
     let mixer = null;
     let action = null;
     let playing = false;
-    let skinMeshRef = null;
+    const skinMeshes = [];
     const clock = new THREE.Clock();
     const loader = new GLTFLoader();
 
     function applyMorphs() {
-      if (!skinMeshRef || !skinMeshRef.morphTargetInfluences) return;
-      // Order from glb_skinner.py: blink (0), jaw_open (1), smile (2), brow_furrow (3)
-      skinMeshRef.morphTargetInfluences[0] = parseFloat(document.getElementById('m_blink').value);
-      skinMeshRef.morphTargetInfluences[1] = parseFloat(document.getElementById('m_jaw').value);
-      skinMeshRef.morphTargetInfluences[2] = parseFloat(document.getElementById('m_smile').value);
+      // Three.js creates one skinned mesh per glTF material primitive.
+      for (const mesh of skinMeshes) {
+        const weights = mesh.morphTargetInfluences;
+        if (!weights) continue;
+        weights[0] = parseFloat(document.getElementById('m_blink').value);
+        weights[1] = parseFloat(document.getElementById('m_jaw').value);
+        weights[2] = parseFloat(document.getElementById('m_smile').value);
+      }
     }
 
     function applyLayerVisibility() {
@@ -210,7 +229,7 @@
       });
     });
 
-    [['height', 'v_height', ' cm'], ['muscle', 'v_muscle', ''], ['fat', 'v_fat', ''], ['melanin', 'v_melanin', '']].forEach(([id, vid, suf]) => {
+    [['height', 'v_height', ' cm'], ['muscle', 'v_muscle', ''], ['fat', 'v_fat', ''], ['melanin', 'v_melanin', ''], ['poreDetail', 'v_poreDetail', '']].forEach(([id, vid, suf]) => {
       document.getElementById(id).addEventListener('input', (e) => {
         document.getElementById(vid).textContent = e.target.value + suf;
       });
@@ -233,6 +252,8 @@
       const form = new FormData();
       form.append('prompt', document.getElementById('prompt').value);
       form.append('quality', document.getElementById('quality').value);
+      form.append('skin_template', document.getElementById('skinTemplate').value);
+      form.append('pore_detail', document.getElementById('poreDetail').value);
       if (document.getElementById('lockOverrides').checked) {
         form.append('pose', document.getElementById('pose').value);
         form.append('height_cm', document.getElementById('height').value);
@@ -264,9 +285,9 @@
           if (currentRoot) scene.remove(currentRoot);
           currentRoot = gltf.scene;
           scene.add(currentRoot);
-          skinMeshRef = null;
+          skinMeshes.length = 0;
           currentRoot.traverse((o) => {
-            if (o.isMesh && (o.name || '').toLowerCase().includes('skin')) skinMeshRef = o;
+            if (o.isMesh && (o.name || '').toLowerCase().includes('skin')) skinMeshes.push(o);
           });
           applyLayerVisibility();
           applyMorphs();

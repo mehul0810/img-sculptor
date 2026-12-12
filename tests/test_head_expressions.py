@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from img_sculptor.anatomy.clothed_fitter import build_clothed_human_mesh, parse_clothing_spec
-from img_sculptor.anatomy.head import _template
+from img_sculptor.anatomy.head import _template, lash_paths
 from img_sculptor.anatomy.proportions import compute_landmarks
 from img_sculptor.anatomy.rig import build_rig_metadata
 from img_sculptor.core.schemas import AnatomyGenome
@@ -10,7 +10,7 @@ from img_sculptor.pipeline.glb_skinner import _build_facs_morph_deltas
 
 
 @pytest.mark.parametrize('segments,topology,key', [(20, 'hm08_base', 'base'), (36, 'hm08_smooth', 'smooth')])
-def test_expressions_only_affect_face_and_upper_lashes(segments, topology, key):
+def test_expressions_only_affect_face_and_lashes(segments, topology, key):
     genome = AnatomyGenome()
     lm = compute_landmarks(genome)
     mesh, _ = build_clothed_human_mesh(lm, genome, parse_clothing_spec('hiker'), segments)
@@ -22,7 +22,7 @@ def test_expressions_only_affect_face_and_upper_lashes(segments, topology, key):
             break
         start = end
     count = len(_template()[key])
-    lashes = 56*5*4 if key == 'smooth' else 0
+    lashes = int(np.prod(lash_paths().shape[:2]))*4 if key == 'smooth' else 0
     targets = _build_facs_morph_deltas(mesh.vertices, rig)
     assert set(targets) == {'blink', 'jaw_open', 'smile', 'brow_furrow'}
     for delta in targets.values():
@@ -34,7 +34,26 @@ def test_expressions_only_affect_face_and_upper_lashes(segments, topology, key):
     assert np.linalg.norm(targets['blink'], axis=1).max() > .004
     assert np.linalg.norm(targets['smile'], axis=1).max() > .001
     if lashes:
-        assert np.linalg.norm(targets['blink'][start+count:start+count+lashes], axis=1).max() > .004
+        motion = targets['blink'][start+count:start+count+lashes]
+        assert np.min(motion[:, 1]) < -.004
+        assert np.max(motion[:, 1]) > .001
+        paths = lash_paths()
+        rings = mesh.vertices[start+count:start+count+lashes]
+        for weight in (0., .5, 1.):
+            centers = (rings+weight*motion).reshape(*paths.shape[:2], 4, 3).mean(axis=2)
+            for sign in (-1, 1):
+                on_side = sign*paths[:, 0, 0] > 0
+                upper = centers[on_side & (paths[:, 0, 1] > 7.285)]
+                lower = centers[on_side & (paths[:, 0, 1] < 7.285)]
+                assert len(upper) == 70 and len(lower) == 35
+                gap = np.interp(abs(lower[:, 0, 0]), abs(upper[:, 0, 0]), upper[:, 0, 1]) - lower[:, 0, 1]
+                if weight < 1:
+                    assert np.min(gap) > 0
+                else:
+                    # The rows meet within one millimeter and the upper
+                    # lashes point down instead of stretching up the lid.
+                    assert np.max(abs(gap)) < .001
+                    assert np.all(upper[:, -1, 1] < upper[:, 0, 1])
 
 
 def test_unknown_or_missing_head_binding_is_rejected():
